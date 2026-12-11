@@ -556,6 +556,11 @@ define_class!(
             self.pane_for(sender.view().as_deref().map(|v| v as &AnyObject));
         }
 
+        #[unsafe(method(showShortcuts:))]
+        fn show_shortcuts_action(&self, _: Option<&AnyObject>) {
+            self.show_shortcuts();
+        }
+
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _: Option<&AnyObject>) {
             let current = self.ui();
@@ -854,6 +859,35 @@ impl Delegate {
                 self.alert(strings().cannot_open_page, &message);
             }
         }
+    }
+
+    /// Lists the menu bar's shortcuts in a scrolling panel, shortcut first, then the command.
+    fn show_shortcuts(&self) {
+        let mtm = self.mtm();
+        let list = menu::shortcut_list(&NSApplication::sharedApplication(mtm));
+        let scroll = objc2_app_kit::NSTextView::scrollableTextView(mtm);
+        scroll.setFrameSize(objc2_foundation::NSSize::new(380.0, 420.0));
+        scroll.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
+        if let Some(text) = scroll
+            .documentView()
+            .and_then(|view| view.downcast::<objc2_app_kit::NSTextView>().ok())
+        {
+            text.setEditable(false);
+            text.setDrawsBackground(false);
+            let style = objc2_app_kit::NSMutableParagraphStyle::new();
+            // One stop past the longest shortcut, so the command names line up.
+            style.setTabStops(Some(&NSArray::new()));
+            style.setDefaultTabInterval(64.0);
+            style.setLineSpacing(3.0);
+            text.setDefaultParagraphStyle(Some(&style));
+            text.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(13.0)));
+            text.setString(&NSString::from_str(&list));
+        }
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str(strings().keyboard_shortcuts));
+        alert.addButtonWithTitle(&NSString::from_str(strings().ok));
+        alert.setAccessoryView(Some(&scroll));
+        alert.runModal();
     }
 
     fn alert(&self, title: &str, message: &str) {
