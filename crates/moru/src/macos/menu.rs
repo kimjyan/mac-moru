@@ -52,6 +52,8 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
     let file = submenu(&NSString::from_str(s.file_menu));
     let edit = submenu(&NSString::from_str(s.edit_menu));
     let view = submenu(&NSString::from_str(s.view_menu));
+    // AppKit fills this with the window list and the tab commands (next tab, merge windows).
+    let windows = submenu(&NSString::from_str(s.window_menu));
     // Each selector is a single-sender AppKit action. Standard commands use the responder chain.
     unsafe {
         let settings = application.addItemWithTitle_action_keyEquivalent(
@@ -111,7 +113,7 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
         let toggle = file.addItemWithTitle_action_keyEquivalent(
             &NSString::from_str(s.terminal_toggle),
             Some(sel!(toggleTerminal:)),
-            ns_string!("t"),
+            ns_string!("j"),
         );
         toggle.setTarget(Some(delegate));
         let files = file.addItemWithTitle_action_keyEquivalent(
@@ -120,6 +122,12 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
             ns_string!("["),
         );
         files.setTarget(Some(delegate));
+        file.addItemWithTitle_action_keyEquivalent(
+            &NSString::from_str(s.new_tab),
+            Some(sel!(newTab:)),
+            ns_string!("t"),
+        )
+        .setTarget(Some(delegate));
         // ⌘W closes the document first; the window closes (and the app quits) once it is empty.
         file.addItemWithTitle_action_keyEquivalent(
             &NSString::from_str(s.close_document),
@@ -203,6 +211,8 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
         (s.line_numbers, sel!(toggleLineNumbers:), ""),
         (s.wrap_lines, sel!(toggleWrap:), ""),
         (s.go_to_line, sel!(goToLine:), "l"),
+        (s.split_pane, sel!(splitPane:), "\\"),
+        (s.close_pane, sel!(closePane:), "|"),
     ] {
         unsafe {
             view.addItemWithTitle_action_keyEquivalent(
@@ -214,4 +224,5 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
         };
     }
     app.setMainMenu(Some(&bar));
+    app.setWindowsMenu(Some(&windows));
 }
