@@ -88,6 +88,11 @@ impl OpenFile {
     }
 }
 
+/// Index of the first dropped item that is not a folder; Moru opens one file per window.
+pub(super) fn first_openable(is_folder: &[bool]) -> Option<usize> {
+    is_folder.iter().position(|folder| !folder)
+}
+
 fn is_markdown(url: &NSURL) -> bool {
     let Some(ext) = url.pathExtension() else {
         return false;
@@ -117,7 +122,7 @@ fn prefers_preview(file_type: &UTType) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_markdown;
+    use super::{first_openable, is_markdown};
     use objc2_foundation::{NSString, NSURL};
 
     fn url(path: &str) -> objc2::rc::Retained<NSURL> {
@@ -130,5 +135,12 @@ mod tests {
         assert!(is_markdown(&url("/tmp/notes.MARKDOWN")));
         assert!(!is_markdown(&url("/tmp/notes.txt")));
         assert!(!is_markdown(&url("/tmp/md")));
+    }
+
+    #[test]
+    fn first_openable_skips_folders() {
+        assert_eq!(first_openable(&[true, false, false]), Some(1));
+        assert_eq!(first_openable(&[true]), None);
+        assert_eq!(first_openable(&[]), None);
     }
 }

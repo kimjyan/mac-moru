@@ -14,10 +14,10 @@ use objc2_app_kit::{
     NSAccessibility, NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance,
     NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBackingStoreType, NSBox, NSBoxType, NSButton,
     NSColor, NSFont, NSImage, NSImageSymbolConfiguration, NSImageView, NSLayoutAttribute,
-    NSLayoutGuide, NSScrollView, NSSegmentedControl, NSSplitView, NSSplitViewDividerStyle,
-    NSStackView, NSTextField, NSTextView, NSTitlebarAccessoryViewController,
-    NSTitlebarSeparatorStyle, NSUserInterfaceLayoutOrientation, NSView, NSVisualEffectMaterial,
-    NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSLayoutGuide, NSPasteboardTypeFileURL, NSScrollView, NSSegmentedControl, NSSplitView,
+    NSSplitViewDividerStyle, NSStackView, NSTextField, NSTextView,
+    NSTitlebarAccessoryViewController, NSTitlebarSeparatorStyle, NSUserInterfaceLayoutOrientation,
+    NSView, NSVisualEffectMaterial, NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     ns_string, MainThreadMarker, NSArray, NSNumber, NSObjectNSKeyValueCoding, NSPoint, NSRange,
@@ -90,6 +90,9 @@ impl ReaderWindow {
         window.setBackgroundColor(Some(&paper()));
         // Empty window: no content behind the bar, so let the paper run through it.
         window.setTitlebarAppearsTransparent(true);
+        // A file dropped anywhere on the window opens; the delegate takes the drag.
+        window.setDelegate(Some(ProtocolObject::from_ref(delegate)));
+        window.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
         window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::Line);
         window.setContentMinSize(NSSize::new(660.0, 320.0));
         window.center();
@@ -156,6 +159,8 @@ impl ReaderWindow {
         text.setRichText(false);
         text.setEditable(false);
         text.setSelectable(true);
+        // A text view takes file drops itself; let them fall through to the window.
+        text.unregisterDraggedTypes();
         text.setTextContainerInset(NSSize::new(28.0, 20.0));
         text.setBackgroundColor(&paper());
         scroll.setBackgroundColor(&paper());
@@ -173,12 +178,16 @@ impl ReaderWindow {
         if let Some(view) = &preview {
             fill_below(&reader, view, &top, FOOTER_HEIGHT);
             view.setHidden(true);
+            // Let a dropped file fall through to the window, which opens it.
+            view.unregisterDraggedTypes();
         }
         let markdown_view = markdown_view(mtm, scroll.frame());
         // The delegate outlives the window and implements the navigation policy method.
         unsafe { markdown_view.setNavigationDelegate(Some(ProtocolObject::from_ref(delegate))) };
         fill_below(&reader, &markdown_view, &top, FOOTER_HEIGHT);
         markdown_view.setHidden(true);
+        // WebKit would load a dropped file as a page; the window opens it instead.
+        markdown_view.unregisterDraggedTypes();
 
         let status = NSTextField::labelWithString(ns_string!(""), mtm);
         status.setFont(Some(&NSFont::systemFontOfSize(12.0)));
