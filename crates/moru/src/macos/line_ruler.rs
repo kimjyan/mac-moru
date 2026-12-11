@@ -21,9 +21,11 @@ define_class!(
     impl LineRuler {
         // Paints the paper colour instead of the ruler's own chrome, then the numbers.
         #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, rect: NSRect) {
+        fn draw_rect(&self, _rect: NSRect) {
             super::window::paper().setFill();
-            NSRectFill(rect);
+            // Views no longer clip to their bounds (macOS 14), and the dirty rect can reach
+            // into the text beside the ruler; filling it would paint over the text.
+            NSRectFill(self.bounds());
             self.draw_numbers();
         }
     }
