@@ -133,6 +133,11 @@ fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
     Some((metadata.len(), metadata.modified().ok()?))
 }
 
+/// SFTP downloads are temporary copies deleted at quit, so they are not worth reopening.
+pub(super) fn belongs_in_recents(path: &Path) -> bool {
+    !path.starts_with(super::sftp::cache_folder())
+}
+
 /// Index of the first dropped item that is not a folder; Moru opens one file per window.
 pub(super) fn first_openable(is_folder: &[bool]) -> Option<usize> {
     is_folder.iter().position(|folder| !folder)
@@ -167,7 +172,7 @@ fn prefers_preview(file_type: &UTType) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_openable, is_markdown, OpenFile};
+    use super::{belongs_in_recents, first_openable, is_markdown, OpenFile};
     use objc2_foundation::{NSString, NSURL};
     use std::io::Write;
 
@@ -236,5 +241,14 @@ mod tests {
         assert_eq!(file.find("cat", false).unwrap(), Some(1));
         assert_eq!(file.page_number(), 1);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn downloaded_remote_files_stay_out_of_recents() {
+        let cached = super::super::sftp::cache_folder().join("1/notes.txt");
+        assert!(!belongs_in_recents(&cached));
+        assert!(belongs_in_recents(std::path::Path::new(
+            "/Users/me/notes.txt"
+        )));
     }
 }

@@ -104,6 +104,8 @@ impl TerminalPane {
             )
         };
         web.setTranslatesAutoresizingMaskIntoConstraints(false);
+        // WebKit would replace the terminal page with a dropped file; the window opens it instead.
+        web.unregisterDraggedTypes();
         slot.addSubview(&web);
         for constraint in [
             web.leadingAnchor()

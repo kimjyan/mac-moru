@@ -5,7 +5,7 @@ use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2::{define_class, msg_send, sel, MainThreadOnly};
 use objc2_app_kit::{NSApplication, NSDocument, NSDocumentController, NSMenu, NSMenuItem};
-use objc2_foundation::{ns_string, NSError, NSString, NSURL};
+use objc2_foundation::{ns_string, NSError, NSObjectProtocol, NSString, NSURL};
 
 define_class!(
     // Adds no state; AppKit calls the document controller on the main thread.
@@ -73,7 +73,10 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
         open.setTarget(Some(delegate));
         let recent = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(s.open_recent));
         // Without a nib, AppKit only fills Open Recent once the menu carries this name.
-        let _: () = msg_send![&recent, _setMenuName: ns_string!("NSRecentDocumentsMenu")];
+        // A private method: skip it if a future macOS drops it, rather than crash at launch.
+        if recent.respondsToSelector(sel!(_setMenuName:)) {
+            let _: () = msg_send![&recent, _setMenuName: ns_string!("NSRecentDocumentsMenu")];
+        }
         recent.addItemWithTitle_action_keyEquivalent(
             &NSString::from_str(s.clear_menu),
             Some(sel!(clearRecentDocuments:)),
