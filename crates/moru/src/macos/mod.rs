@@ -31,7 +31,7 @@ use self::terminal_pane::TerminalPane;
 use self::window::ReaderWindow;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{define_class, msg_send, ClassType, DefinedClass, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
     NSApplicationDelegate, NSApplicationTerminateReply, NSControlTextEditingDelegate,
@@ -42,7 +42,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString,
-    NSURL,
+    NSTimer, NSURL,
 };
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKWebView,
@@ -79,6 +79,16 @@ define_class!(
             if let Some(url) = argument.and_then(NSURL::from_file_path) {
                 self.open(url);
             }
+            // Repeats for the app's lifetime; this delegate implements checkFileOnDisk:.
+            unsafe {
+                NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                    1.0,
+                    self,
+                    sel!(checkFileOnDisk:),
+                    None,
+                    true,
+                )
+            };
         }
 
         #[unsafe(method(application:openFile:))]
@@ -318,6 +328,11 @@ define_class!(
             self.navigate(|file| Some(file.page_number() + 1));
         }
 
+        #[unsafe(method(checkFileOnDisk:))]
+        fn check_file_on_disk(&self, _: Option<&AnyObject>) {
+            self.reload_if_changed();
+        }
+
         #[unsafe(method(goToPage:))]
         fn go_to_page(&self, _: Option<&AnyObject>) {
             self.navigate(|_| self.ui().page_input.stringValue().to_string().trim().parse().ok());
@@ -372,6 +387,24 @@ impl Delegate {
                 false
             }
         }
+    }
+
+    /// Rereads the open file when it changed on disk, keeping the view and the page.
+    fn reload_if_changed(&self) {
+        let mut current = self.ivars().file.borrow_mut();
+        let Some(old) = current.as_ref().filter(|file| file.changed_on_disk()) else {
+            return;
+        };
+        // A file that can no longer be read keeps its last contents on screen.
+        let Ok(mut file) = OpenFile::open(old.url.clone()) else {
+            return;
+        };
+        let page = old.page_number().min(file.page_count());
+        if page > 1 && file.go_to(page).is_err() {
+            return;
+        }
+        self.ui().reloaded(&file);
+        *current = Some(file);
     }
 
     fn navigate(&self, number: impl FnOnce(&OpenFile) -> Option<u64>) {

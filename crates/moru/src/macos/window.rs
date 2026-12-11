@@ -311,6 +311,26 @@ impl ReaderWindow {
         fade_in(self.shown(), REVEAL);
     }
 
+    /// Shows a reread file in the same view, keeping the scroll position or following the end.
+    pub fn reloaded(&self, file: &OpenFile) {
+        let clip = self.scroll.contentView();
+        let visible = clip.documentVisibleRect();
+        let height = self.text.frame().size.height;
+        let at_end = visible.origin.y + visible.size.height >= height - 1.0;
+        self.display(file, self.mode());
+        if let Some(view) = self.preview.as_ref().filter(|view| !view.isHidden()) {
+            // The item URL is unchanged, so Quick Look must be told to read it again.
+            unsafe { view.refreshPreviewItem() };
+        }
+        if at_end {
+            let end = self.text.string().length();
+            self.text.scrollRangeToVisible(NSRange::new(end, 0));
+        } else {
+            clip.scrollToPoint(visible.origin);
+            self.scroll.reflectScrolledClipView(&clip);
+        }
+    }
+
     pub fn display(&self, file: &OpenFile, requested: Mode) {
         let decoded = file
             .encoding
