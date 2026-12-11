@@ -120,10 +120,17 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
             ns_string!("["),
         );
         files.setTarget(Some(delegate));
+        // ⌘W closes the document first; the window closes (and the app quits) once it is empty.
+        file.addItemWithTitle_action_keyEquivalent(
+            &NSString::from_str(s.close_document),
+            Some(sel!(closeDocument:)),
+            ns_string!("w"),
+        )
+        .setTarget(Some(delegate));
         file.addItemWithTitle_action_keyEquivalent(
             &NSString::from_str(s.close_window),
             Some(sel!(performClose:)),
-            ns_string!("w"),
+            ns_string!("W"),
         );
         edit.addItemWithTitle_action_keyEquivalent(
             &NSString::from_str(s.undo),

@@ -410,6 +410,11 @@ define_class!(
             ui.display(file, Mode::Text);
         }
 
+        #[unsafe(method(closeDocument:))]
+        fn close_document_action(&self, _: Option<&AnyObject>) {
+            self.close_document();
+        }
+
         #[unsafe(method(toggleLineNumbers:))]
         fn toggle_line_numbers(&self, _: Option<&AnyObject>) {
             let on = !settings::view_flag(settings::LINE_NUMBERS);
@@ -530,6 +535,19 @@ impl Delegate {
                 false
             }
         }
+    }
+
+    /// Closes the open file and shows the empty window; with nothing open, closes the window.
+    fn close_document(&self) {
+        let Some(ui) = self.ivars().window.get() else {
+            return;
+        };
+        if self.ivars().file.borrow_mut().take().is_none() {
+            ui.window.performClose(None);
+            return;
+        }
+        self.hide_terminal();
+        ui.closed();
     }
 
     /// Find works on the file view, so the terminal makes way for it.
