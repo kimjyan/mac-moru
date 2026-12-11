@@ -1,4 +1,5 @@
 mod askpass;
+mod drop;
 mod file;
 mod files_sidebar;
 mod info;
@@ -44,9 +45,9 @@ use objc2_app_kit::{
     NSSplitViewDelegate, NSTextFieldDelegate, NSView, NSWindow, NSWindowOrderingMode,
 };
 use objc2_app_kit::{
-    NSBeep, NSControlStateValueOff, NSControlStateValueOn, NSDocumentController, NSDragOperation,
-    NSDraggingInfo, NSMenuItem, NSMenuItemValidation, NSPasteboard, NSPasteboardNameFind,
-    NSPasteboardTypeString, NSWindowDelegate, NSWorkspace,
+    NSBeep, NSControlStateValueOff, NSControlStateValueOn, NSDocumentController, NSDraggingInfo,
+    NSMenuItem, NSMenuItemValidation, NSPasteboard, NSPasteboardNameFind, NSPasteboardTypeString,
+    NSWindowDelegate, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString,
@@ -246,23 +247,6 @@ define_class!(
             if let Some(pane) = ui.pane_holding(&view).filter(|p| !p.is_focused()) {
                 ui.focus(&pane);
             }
-        }
-    }
-
-    // NSWindow hands dragging-destination messages to its delegate when no view takes them.
-    impl Delegate {
-        #[unsafe(method(draggingEntered:))]
-        fn drag_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            if dropped_file(info).is_some() {
-                NSDragOperation::Copy
-            } else {
-                NSDragOperation::None
-            }
-        }
-
-        #[unsafe(method(performDragOperation:))]
-        fn drop_file(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            self.open_dropped(info)
         }
     }
 
@@ -563,11 +547,7 @@ define_class!(
 
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _: Option<&AnyObject>) {
-            let current = self.ui();
-            let tab = self.new_window();
-            current
-                .window
-                .addTabbedWindow_ordered(&tab.window, NSWindowOrderingMode::Above);
+            let tab = self.tab_beside(&self.ui());
             tab.window.makeKeyAndOrderFront(None);
         }
 
@@ -665,20 +645,24 @@ impl Delegate {
         })
     }
 
-    fn open_dropped(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+    /// Opens a file dropped on the pane whose root is `target`.
+    fn open_dropped(&self, info: &ProtocolObject<dyn NSDraggingInfo>, target: &NSView) -> bool {
         let Some(url) = dropped_file(info) else {
             return false;
         };
-        // The file opens in the pane it was dropped on.
-        let pane = info
-            .draggingDestinationWindow()
+        let ui = target
+            .window()
             .and_then(|window| self.window_for(&window))
-            .and_then(|ui| {
-                let pane = ui.pane_at(info.draggingLocation())?;
-                ui.focus(&pane);
-                Some(pane)
-            })
-            .unwrap_or_else(|| self.pane());
+            .unwrap_or_else(|| self.ui());
+        // An empty pane takes the file; one already showing a document keeps it, and the
+        // file opens in a new tab beside it.
+        let pane = ui.pane_holding(target).unwrap_or_else(|| ui.focused());
+        let pane = if pane.file.borrow().is_some() {
+            self.tab_beside(&ui).focused()
+        } else {
+            ui.focus(&pane);
+            pane
+        };
         self.open_in(&pane, url)
     }
 
@@ -719,8 +703,24 @@ impl Delegate {
 
     /// Closes the open file and shows the empty window; with nothing open, closes the window.
     /// Closes the focused pane's file; an empty pane closes, and then the window (tab).
+    /// A new empty window joined to `current` as the next tab.
+    fn tab_beside(&self, current: &ReaderWindow) -> Rc<ReaderWindow> {
+        let tab = self.new_window();
+        current
+            .window
+            .addTabbedWindow_ordered(&tab.window, NSWindowOrderingMode::Above);
+        tab
+    }
+
+    /// ⌘W: with several tabs it closes this tab; in the only tab it closes the document,
+    /// then an empty split pane, then the window.
     fn close_document(&self) {
         let ui = self.ui();
+        let tabs = ui.window.tabbedWindows().map_or(1, |tabs| tabs.count());
+        if tabs > 1 {
+            ui.window.performClose(None);
+            return;
+        }
         let pane = ui.focused();
         if pane.file.borrow_mut().take().is_some() {
             self.hide_terminal();
@@ -939,7 +939,7 @@ fn encoding_tag(encoding: Encoding) -> isize {
 }
 
 /// The first non-folder file URL on a drag's pasteboard.
-fn dropped_file(info: &ProtocolObject<dyn NSDraggingInfo>) -> Option<Retained<NSURL>> {
+pub(super) fn dropped_file(info: &ProtocolObject<dyn NSDraggingInfo>) -> Option<Retained<NSURL>> {
     // NSURL is a pasteboard-readable class; no reading options are needed for file URLs.
     let items = unsafe {
         info.draggingPasteboard()
