@@ -17,7 +17,8 @@ use objc2::{sel, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSButton, NSColor, NSFont, NSImage,
     NSImageSymbolConfiguration, NSImageView, NSLayoutYAxisAnchor, NSMenuItem, NSScrollView,
-    NSSegmentedControl, NSStackView, NSTextField, NSTextView, NSView, NSWindow, NSWorkspace,
+    NSSegmentedControl, NSSplitView, NSStackView, NSTextField, NSTextView, NSView, NSWindow,
+    NSWorkspace,
 };
 use objc2_foundation::{ns_string, NSArray, NSPoint, NSRange, NSSize, NSString, NSURL};
 use objc2_quick_look_ui::{QLPreviewView, QLPreviewViewStyle};
@@ -71,11 +72,14 @@ impl Pane {
         window: &NSWindow,
         top: &NSLayoutYAxisAnchor,
         modes: &NSSegmentedControl,
+        parent: &NSSplitView,
         settings: Rc<Cell<Settings>>,
         line_numbers: Rc<Cell<bool>>,
     ) -> Rc<Self> {
         let mtm = delegate.mtm();
         let root = NSView::new(mtm);
+        // In the window before any view inside is pinned below the title bar, or AppKit throws.
+        parent.addArrangedSubview(&root);
         let welcome = welcome_view(delegate, &root);
         let reader = NSView::new(mtm);
         fill(&root, &reader, 0.0, 0.0);
