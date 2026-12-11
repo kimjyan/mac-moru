@@ -99,6 +99,75 @@ impl Document {
         Ok(None)
     }
 
+    /// How many times `newline` starts in `from..end`, at offsets that are multiples of `align`.
+    pub fn count_newlines(
+        &mut self,
+        from: u64,
+        end: u64,
+        newline: &[u8],
+        align: u64,
+    ) -> io::Result<u64> {
+        let mut count = 0;
+        self.each_match(from, newline, align, |at| {
+            if at >= end {
+                return false;
+            }
+            count += 1;
+            true
+        })?;
+        Ok(count)
+    }
+
+    /// Byte offset where 1-based line `line` starts, or `None` past the last line.
+    pub fn line_start(&mut self, line: u64, newline: &[u8], align: u64) -> io::Result<Option<u64>> {
+        if line <= 1 {
+            return Ok((line == 1).then_some(0));
+        }
+        let (mut seen, mut found) = (0, None);
+        self.each_match(0, newline, align, |at| {
+            seen += 1;
+            if seen == line - 1 {
+                found = Some(at + newline.len() as u64);
+            }
+            found.is_none()
+        })?;
+        Ok(found)
+    }
+
+    /// Calls `f` with each match of `needle` from `from`, in order, until it returns false.
+    fn each_match(
+        &mut self,
+        from: u64,
+        needle: &[u8],
+        align: u64,
+        mut f: impl FnMut(u64) -> bool,
+    ) -> io::Result<()> {
+        const CHUNK: u64 = 1 << 20;
+        let n = needle.len() as u64;
+        if n == 0 {
+            return Ok(());
+        }
+        let mut start = from;
+        while start < self.byte_len {
+            let end = (start + CHUNK + n - 1).min(self.byte_len);
+            let mut data = vec![0; (end - start) as usize];
+            self.file.seek(SeekFrom::Start(start))?;
+            self.file.read_exact(&mut data)?;
+            // Matches starting in the overlap belong to the next chunk.
+            for (i, window) in data.windows(needle.len()).enumerate() {
+                let at = start + i as u64;
+                if at >= start + CHUNK {
+                    break;
+                }
+                if window == needle && at.is_multiple_of(align) && !f(at) {
+                    return Ok(());
+                }
+            }
+            start += CHUNK;
+        }
+        Ok(())
+    }
+
     pub fn read_page(&mut self, index: u64) -> io::Result<Page> {
         if index >= self.page_count() {
             return Err(io::Error::new(
