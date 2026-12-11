@@ -153,6 +153,8 @@ pub(super) struct Strings {
     pub files_reconnect: &'static str,
     pub ssh_delete_title: fn(&str) -> String,
     pub bytes: fn(u64) -> String,
+    pub parse_error: fn(&str, usize, usize) -> String,
+    pub rows_shown: fn(usize, usize) -> String,
     pub cannot_open: fn(&str) -> String,
     pub page_range: fn(u64) -> String,
 }
@@ -302,6 +304,10 @@ pub(super) static KOREAN: Strings = Strings {
     files_reconnect: "다시 접속",
     ssh_delete_title: |name| format!("‘{name}’ 접속을 삭제할까요?"),
     bytes: |n| format!("{}바이트", grouped(n)),
+    parse_error: |kind, line, column| {
+        format!("{line}행 {column}열에서 {kind}을(를) 읽지 못해 원본을 보여 줍니다.")
+    },
+    rows_shown: |shown, total| format!("{}행 중 처음 {}행만 표로 보여 줍니다.", grouped(total as u64), grouped(shown as u64)),
     cannot_open: |name| format!("‘{name}’ 파일을 열 수 없습니다"),
     page_range: |n| format!("1에서 {n} 사이의 페이지 번호를 입력하세요."),
 };
@@ -453,6 +459,16 @@ pub(super) static ENGLISH: Strings = Strings {
     files_reconnect: "Reconnect",
     ssh_delete_title: |name| format!("Delete “{name}”?"),
     bytes: |n| format!("{} bytes", grouped(n)),
+    parse_error: |kind, line, column| {
+        format!("Could not read the {kind} at line {line}, column {column}; showing it as written.")
+    },
+    rows_shown: |shown, total| {
+        format!(
+            "Showing the first {} of {} rows.",
+            grouped(shown as u64),
+            grouped(total as u64)
+        )
+    },
     cannot_open: |name| format!("Can’t open “{name}”"),
     page_range: |n| format!("Enter a page number from 1 to {n}."),
 };

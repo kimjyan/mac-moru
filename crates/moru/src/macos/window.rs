@@ -1,6 +1,5 @@
-use super::file::{Mode, OpenFile};
+use super::file::{Mode, OpenFile, Rendered};
 use super::files_sidebar;
-use super::markdown;
 use super::settings::Settings;
 use super::slide::{self, Slide};
 use super::strings::strings;
@@ -362,7 +361,7 @@ impl ReaderWindow {
         let decoded = file
             .encoding
             .and_then(|encoding| encoding.decode(&file.page));
-        let can_preview = self.preview.is_some() || file.markdown.is_some();
+        let can_preview = self.preview.is_some() || file.rendered.is_some();
         let old = self.shown().retain();
         let mode = match requested {
             Mode::Preview if !can_preview => Mode::Hex,
@@ -375,7 +374,7 @@ impl ReaderWindow {
             .setEnabled_forSegment(decoded.is_some(), Mode::Text as isize);
         self.modes.setSelectedSegment(mode as isize);
         let show_preview = mode == Mode::Preview;
-        let source = file.markdown.as_deref().filter(|_| show_preview);
+        let source = file.rendered.as_ref().filter(|_| show_preview);
         let show_quick_look = show_preview && source.is_none();
         if let Some(view) = &self.preview {
             // NSURL conforms to QLPreviewItem. Clearing the item also stops media on a mode change.
@@ -390,10 +389,12 @@ impl ReaderWindow {
         }
         if source.is_some() || !self.markdown_view.isHidden() {
             let html = source
-                .map(|s| markdown::render_html(s, self.settings.get().allow_remote_images))
+                .map(|s| s.html(self.settings.get().allow_remote_images))
                 .unwrap_or_default();
             // Relative links and images resolve against the markdown file's folder.
-            let base = source.and(file.url.URLByDeletingLastPathComponent());
+            let base = source
+                .filter(|s| matches!(s, Rendered::Markdown(_)))
+                .and(file.url.URLByDeletingLastPathComponent());
             let text = |url: Option<Retained<NSString>>| url.map(|u| u.to_string());
             *self.markdown_document.borrow_mut() = (
                 text(base.as_deref().and_then(|url| url.absoluteString()))
@@ -435,7 +436,7 @@ impl ReaderWindow {
         let quick_look_kind = show_quick_look.then(|| file.kind_name()).flatten();
         let kind = match (file.byte_len(), mode, file.encoding, quick_look_kind) {
             (0, _, _, _) => s.empty_file.to_owned(),
-            _ if source.is_some() => s.markdown.to_owned(),
+            _ if source.is_some() => source.map(Rendered::label).unwrap_or_default().to_owned(),
             (_, _, _, Some(name)) => name,
             (_, Mode::Text, Some(encoding), _) => encoding.label().to_owned(),
             (_, Mode::Hex, _, _) if requested == Mode::Text => s.hex_page.to_owned(),

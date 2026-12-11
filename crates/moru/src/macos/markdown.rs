@@ -63,7 +63,7 @@ pub(super) fn navigation(clicked: bool, target: &str, document: &str, file: &str
     }
 }
 
-const STYLE: &str = "
+pub(super) const STYLE: &str = "
 :root { color-scheme: light dark; --paper: #f7f6f2; --ink: #1c1b1a; --quiet: #5e5248;
         --rule: rgba(94, 82, 72, .22); --well: #eeede8; --indigo: #2f4b7c; }
 @media (prefers-color-scheme: dark) {
