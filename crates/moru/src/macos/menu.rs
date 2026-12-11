@@ -190,5 +190,21 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
         )
     }
     .setSubmenu(Some(&encodings));
+    view.addItem(&NSMenuItem::separatorItem(mtm));
+    // The delegate shows a check on the two toggles and needs text for going to a line.
+    for (title, action, key) in [
+        (s.line_numbers, sel!(toggleLineNumbers:), ""),
+        (s.wrap_lines, sel!(toggleWrap:), ""),
+        (s.go_to_line, sel!(goToLine:), "l"),
+    ] {
+        unsafe {
+            view.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(title),
+                Some(action),
+                &NSString::from_str(key),
+            )
+            .setTarget(Some(delegate))
+        };
+    }
     app.setMainMenu(Some(&bar));
 }

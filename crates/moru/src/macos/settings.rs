@@ -96,6 +96,19 @@ pub(super) fn load() -> Settings {
     )
 }
 
+/// View menu toggles that are not in the settings window. Both start on.
+pub(super) const WRAP_LINES: &str = "wrapLines";
+pub(super) const LINE_NUMBERS: &str = "showLineNumbers";
+
+pub(super) fn view_flag(name: &str) -> bool {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    defaults.objectForKey(&key(name)).is_none() || defaults.boolForKey(&key(name))
+}
+
+pub(super) fn set_view_flag(name: &str, on: bool) {
+    NSUserDefaults::standardUserDefaults().setBool_forKey(on, &key(name));
+}
+
 pub(super) fn save(settings: &Settings) {
     let defaults = NSUserDefaults::standardUserDefaults();
     let set_text = |name, value: &str| {
