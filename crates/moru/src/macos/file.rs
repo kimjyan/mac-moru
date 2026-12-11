@@ -27,8 +27,9 @@ pub(super) struct OpenFile {
     pub markdown: Option<String>,
     /// Size and modification time when read, to notice later changes on disk.
     stamp: Option<(u64, SystemTime)>,
-    /// Byte offset of the last match `find` moved to.
+    /// Byte offset of the last match `find` moved to, and the search it answered.
     last_match: Option<u64>,
+    last_search: (String, bool),
 }
 
 impl OpenFile {
@@ -51,6 +52,7 @@ impl OpenFile {
             markdown,
             stamp,
             last_match: None,
+            last_search: (String::new(), false),
         })
     }
 
@@ -82,29 +84,33 @@ impl OpenFile {
         UTType::typeWithFilenameExtension(&*self.url.pathExtension()?)
     }
 
-    /// Moves to the page holding the next (or previous) match of `query` in the whole file and
-    /// returns which match on that page it is, counting from 0. Case-sensitive.
-    pub fn find(&mut self, query: &str, forward: bool) -> io::Result<Option<usize>> {
+    /// Moves to the page holding the next (or previous) match of `query` anywhere in the file and
+    /// returns the match's byte offset. A new search, or a page the user moved to, starts afresh.
+    pub fn find(
+        &mut self,
+        query: &str,
+        forward: bool,
+        ignore_case: bool,
+    ) -> io::Result<Option<u64>> {
+        let search = (query.to_owned(), ignore_case);
+        let page = self.page.offset()..self.page.offset() + self.page.bytes().len() as u64;
+        if search != self.last_search || !self.last_match.is_some_and(|at| page.contains(&at)) {
+            self.last_match = None;
+        }
+        self.last_search = search;
         let needle = self.encoding.unwrap_or(Encoding::Utf8).encode(query);
-        let page_end = self.page.offset() + self.page.bytes().len() as u64;
         let from = match (self.last_match, forward) {
             (Some(at), true) => at + 1,
             (Some(at), false) => at,
-            (None, true) => self.page.offset(),
-            (None, false) => page_end,
+            (None, true) => page.start,
+            (None, false) => page.end,
         };
-        let Some(at) = self.document.find(&needle, from, forward)? else {
+        let Some(at) = self.document.find(&needle, from, forward, ignore_case)? else {
             return Ok(None);
         };
         self.go_to(at / PAGE_BYTES as u64 + 1)?;
         self.last_match = Some(at);
-        let before = &self.page.bytes()[..(at - self.page.offset()) as usize];
-        Ok(Some(
-            before
-                .windows(needle.len())
-                .filter(|w| *w == needle)
-                .count(),
-        ))
+        Ok(Some(at))
     }
 
     pub fn byte_len(&self) -> u64 {
@@ -218,28 +224,38 @@ mod tests {
     #[test]
     fn find_steps_through_matches_and_pages() {
         let path = std::env::temp_dir().join(format!("moru-find-{}.txt", std::process::id()));
-        let mut text = "x".repeat(moru_reader::PAGE_BYTES * 2);
-        text.replace_range(10..13, "cat");
-        text.replace_range(20..23, "cat");
+        let page = moru_reader::PAGE_BYTES as u64;
+        let mut text = "x".repeat(moru_reader::PAGE_BYTES * 3);
+        text.replace_range(10..13, "aaa");
         let far = moru_reader::PAGE_BYTES + 5;
-        text.replace_range(far..far + 3, "cat");
+        text.replace_range(far..far + 3, "Cat");
+        let last = 2 * moru_reader::PAGE_BYTES + 7;
+        text.replace_range(last..last + 3, "dog");
         std::fs::write(&path, &text).unwrap();
         let mut file = OpenFile::open(NSURL::from_file_path(&path).unwrap()).unwrap();
-        assert_eq!(file.find("cat", true).unwrap(), Some(0));
+        // Overlapping matches each get their own step.
+        assert_eq!(file.find("aa", true, false).unwrap(), Some(10));
+        assert_eq!(file.find("aa", true, false).unwrap(), Some(11));
         assert_eq!(
-            file.find("cat", true).unwrap(),
-            Some(1),
-            "second match on page 1"
-        );
-        assert_eq!(
-            file.find("cat", true).unwrap(),
-            Some(0),
-            "first match on page 2"
+            file.find("cat", true, true).unwrap(),
+            Some(page + 5),
+            "new query, any case"
         );
         assert_eq!(file.page_number(), 2);
-        assert_eq!(file.find("cat", true).unwrap(), None);
-        assert_eq!(file.find("cat", false).unwrap(), Some(1));
-        assert_eq!(file.page_number(), 1);
+        assert_eq!(
+            file.find("cat", true, false).unwrap(),
+            None,
+            "case matters when asked"
+        );
+        // After the user goes back to page 1, the search starts there, not at the old match.
+        file.go_to(1).unwrap();
+        assert_eq!(file.find("cat", true, true).unwrap(), Some(page + 5));
+        assert_eq!(
+            file.find("dog", false, false).unwrap(),
+            None,
+            "nothing before page 2"
+        );
+        assert_eq!(file.find("dog", true, false).unwrap(), Some(2 * page + 7));
         std::fs::remove_file(&path).unwrap();
     }
 

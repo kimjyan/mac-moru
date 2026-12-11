@@ -161,13 +161,22 @@ fn finds_matches_across_pages_in_both_directions() {
     let mut doc = sample.open();
     let first = PAGE_BYTES as u64 - 2;
     let second = PAGE_BYTES as u64 * 2 + 10;
-    assert_eq!(doc.find(b"need", 0, true).unwrap(), Some(first));
-    assert_eq!(doc.find(b"need", first + 1, true).unwrap(), Some(second));
-    assert_eq!(doc.find(b"need", second + 1, true).unwrap(), None);
-    assert_eq!(doc.find(b"need", u64::MAX, false).unwrap(), Some(second));
-    assert_eq!(doc.find(b"need", second, false).unwrap(), Some(first));
-    assert_eq!(doc.find(b"need", first, false).unwrap(), None);
-    assert_eq!(doc.find(b"", 0, true).unwrap(), None);
+    assert_eq!(doc.find(b"need", 0, true, false).unwrap(), Some(first));
+    assert_eq!(
+        doc.find(b"need", first + 1, true, false).unwrap(),
+        Some(second)
+    );
+    assert_eq!(doc.find(b"need", second + 1, true, false).unwrap(), None);
+    assert_eq!(
+        doc.find(b"need", u64::MAX, false, false).unwrap(),
+        Some(second)
+    );
+    assert_eq!(
+        doc.find(b"need", second, false, false).unwrap(),
+        Some(first)
+    );
+    assert_eq!(doc.find(b"need", first, false, false).unwrap(), None);
+    assert_eq!(doc.find(b"", 0, true, false).unwrap(), None);
 }
 
 #[test]
@@ -175,4 +184,28 @@ fn encodes_a_query_like_the_file() {
     assert_eq!(Encoding::Utf8.encode("é"), "é".as_bytes());
     assert_eq!(Encoding::Utf16Le.encode("A한"), [0x41, 0x00, 0x5c, 0xd5]);
     assert_eq!(Encoding::Utf16Be.encode("A한"), [0x00, 0x41, 0xd5, 0x5c]);
+}
+
+#[test]
+fn finds_ignoring_ascii_case_when_asked() {
+    let sample = Sample::new(b"xxCATxx");
+    let mut doc = sample.open();
+    assert_eq!(doc.find(b"cat", 0, true, false).unwrap(), None);
+    assert_eq!(doc.find(b"cat", 0, true, true).unwrap(), Some(2));
+    assert_eq!(doc.find(b"cAt", 7, false, true).unwrap(), Some(2));
+}
+
+#[test]
+fn counts_decoded_units_before_a_byte_offset() {
+    // BOM, then 'é' (2 bytes), '한' (3 bytes), 'a'.
+    let sample = Sample::new("\u{feff}é한a".as_bytes());
+    let mut doc = sample.open();
+    let page = doc.read_page(0).unwrap();
+    assert_eq!(Encoding::Utf8.units_before(&page, 3), Some(0));
+    assert_eq!(Encoding::Utf8.units_before(&page, 8), Some(2));
+
+    let sample = Sample::new(&[0xff, 0xfe, b'A', 0, b'B', 0]);
+    let mut doc = sample.open();
+    let page = doc.read_page(0).unwrap();
+    assert_eq!(Encoding::Utf16Le.units_before(&page, 4), Some(1));
 }

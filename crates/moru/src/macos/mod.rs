@@ -437,12 +437,21 @@ impl Delegate {
         }
     }
 
-    /// Leaves the preview for text (or hex) so find has something to search. False with no file.
+    /// Find works on the file view, so the terminal makes way for it.
+    fn hide_terminal(&self) {
+        if let Some(terminal) = self.ivars().terminal.get().filter(|t| t.is_visible()) {
+            terminal.hide();
+        }
+    }
+
+    /// Leaves the terminal and the preview for text (or hex) so find has something visible to
+    /// search. False with no file.
     fn switch_off_preview(&self) -> bool {
         let current = self.ivars().file.borrow();
         let Some(file) = current.as_ref() else {
             return false;
         };
+        self.hide_terminal();
         let ui = self.ui();
         if ui.mode() == Mode::Preview {
             ui.display(file, Mode::Text);
@@ -467,15 +476,17 @@ impl Delegate {
         let ui = self.ui();
         let mut current = self.ivars().file.borrow_mut();
         let Some(file) = current.as_mut() else { return };
-        match file.find(&query, forward) {
-            Ok(Some(ordinal)) => {
+        // The find bar ignores case by default, so ⌘G does too.
+        match file.find(&query, forward, true) {
+            Ok(Some(at)) => {
+                self.hide_terminal();
                 let mode = match ui.mode() {
                     Mode::Preview => Mode::Text,
                     mode => mode,
                 };
                 ui.display(file, mode);
                 if ui.mode() == Mode::Text {
-                    ui.select_match(&query, ordinal);
+                    ui.select_match(file, at, &query);
                 }
             }
             Ok(None) => NSBeep(),

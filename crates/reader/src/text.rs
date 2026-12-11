@@ -45,13 +45,8 @@ impl Encoding {
         let start = self.boundary(data, page.body.start);
         let end = self.boundary(data, page.body.end);
         let bytes = &data[start..end];
-        let bom: &[u8] = match self {
-            Self::Utf8 => &[0xef, 0xbb, 0xbf],
-            Self::Utf16Le => &[0xff, 0xfe],
-            Self::Utf16Be => &[0xfe, 0xff],
-        };
         let bytes = if page.offset == 0 {
-            bytes.strip_prefix(bom).unwrap_or(bytes)
+            &bytes[self.bom_len(bytes)..]
         } else {
             bytes
         };
@@ -71,6 +66,40 @@ impl Encoding {
         text.chars()
             .all(|c| !c.is_control() || matches!(c, '\t' | '\r' | '\n' | '\u{000c}'))
             .then_some(text)
+    }
+
+    /// UTF-16 units of `decode(page)` that come before the file offset `at`, so a match found in
+    /// the raw file can be selected in the decoded text.
+    pub fn units_before(self, page: &Page, at: u64) -> Option<usize> {
+        let data = &page.data;
+        let mut start = self.boundary(data, page.body.start);
+        if page.offset == 0 {
+            start += self.bom_len(&data[start..]);
+        }
+        let first = page.offset - page.body.start as u64;
+        let pos = (at.checked_sub(first)? as usize).clamp(start, data.len());
+        match self {
+            Self::Utf8 => Some(
+                str::from_utf8(&data[start..pos])
+                    .ok()?
+                    .encode_utf16()
+                    .count(),
+            ),
+            Self::Utf16Le | Self::Utf16Be => Some((pos - start) / 2),
+        }
+    }
+
+    fn bom_len(self, bytes: &[u8]) -> usize {
+        let bom: &[u8] = match self {
+            Self::Utf8 => &[0xef, 0xbb, 0xbf],
+            Self::Utf16Le => &[0xff, 0xfe],
+            Self::Utf16Be => &[0xfe, 0xff],
+        };
+        if bytes.starts_with(bom) {
+            bom.len()
+        } else {
+            0
+        }
     }
 
     fn boundary(self, data: &[u8], cut: usize) -> usize {
