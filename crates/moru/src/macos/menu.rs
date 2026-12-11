@@ -4,7 +4,9 @@ use block2::DynBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2::{define_class, msg_send, sel, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSDocument, NSDocumentController, NSMenu, NSMenuItem};
+use objc2_app_kit::{
+    NSApplication, NSDocument, NSDocumentController, NSEventModifierFlags, NSMenu, NSMenuItem,
+};
 use objc2_foundation::{ns_string, NSError, NSObjectProtocol, NSString, NSURL};
 
 define_class!(
@@ -54,6 +56,7 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
     let view = submenu(&NSString::from_str(s.view_menu));
     // AppKit fills this with the window list and the tab commands (next tab, merge windows).
     let windows = submenu(&NSString::from_str(s.window_menu));
+    let help = submenu(&NSString::from_str(s.help_menu));
     // Each selector is a single-sender AppKit action. Standard commands use the responder chain.
     unsafe {
         let settings = application.addItemWithTitle_action_keyEquivalent(
@@ -225,4 +228,91 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
     }
     app.setMainMenu(Some(&bar));
     app.setWindowsMenu(Some(&windows));
+    // ⌘/ lists every shortcut read back from this menu bar, so the list never goes stale.
+    unsafe {
+        help.addItemWithTitle_action_keyEquivalent(
+            &NSString::from_str(s.keyboard_shortcuts),
+            Some(sel!(showShortcuts:)),
+            ns_string!("/"),
+        )
+        .setTarget(Some(delegate))
+    };
+    app.setHelpMenu(Some(&help));
+}
+
+/// Every menu item with a key equivalent, grouped under its menu's title:
+/// "File" then lines of "⌘O<tab>Open…".
+pub(super) fn shortcut_list(app: &NSApplication) -> String {
+    let mut out = String::new();
+    let Some(bar) = app.mainMenu() else {
+        return out;
+    };
+    for top in bar.itemArray() {
+        let Some(menu) = top.submenu() else { continue };
+        let mut lines = Vec::new();
+        collect(&menu, &mut lines);
+        if lines.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("{}\n", menu.title()));
+        for line in lines {
+            out.push_str(&format!("{line}\n"));
+        }
+    }
+    out
+}
+
+fn collect(menu: &NSMenu, lines: &mut Vec<String>) {
+    for item in menu.itemArray() {
+        if let Some(sub) = item.submenu() {
+            collect(&sub, lines);
+            continue;
+        }
+        let key = item.keyEquivalent().to_string();
+        let label = shortcut_label(&key, item.keyEquivalentModifierMask());
+        if !label.is_empty() {
+            lines.push(format!("{label}\t{}", item.title()));
+        }
+    }
+}
+
+/// "⇧⌘G" for the key "G" with Command: an upper-case letter means Shift, as AppKit reads it.
+pub(super) fn shortcut_label(key: &str, flags: NSEventModifierFlags) -> String {
+    if key.is_empty() {
+        return String::new();
+    }
+    let shift = flags.contains(NSEventModifierFlags::Shift) || key.chars().any(char::is_uppercase);
+    [
+        (flags.contains(NSEventModifierFlags::Control), "⌃"),
+        (flags.contains(NSEventModifierFlags::Option), "⌥"),
+        (shift, "⇧"),
+        (flags.contains(NSEventModifierFlags::Command), "⌘"),
+    ]
+    .iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, mark)| *mark)
+    .collect::<String>()
+        + &key.to_uppercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_shortcuts_like_the_menu_bar() {
+        let command = NSEventModifierFlags::Command;
+        assert_eq!(shortcut_label("o", command), "⌘O");
+        assert_eq!(shortcut_label("G", command), "⇧⌘G");
+        assert_eq!(shortcut_label("W", command), "⇧⌘W");
+        assert_eq!(shortcut_label("\\", command), "⌘\\");
+        assert_eq!(
+            shortcut_label("f", command | NSEventModifierFlags::Control),
+            "⌃⌘F"
+        );
+        assert_eq!(shortcut_label("", command), "");
+    }
 }
