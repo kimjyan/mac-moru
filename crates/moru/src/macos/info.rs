@@ -54,10 +54,21 @@ pub(super) fn detected_format(head: &[u8]) -> Option<&'static str> {
         (b"\xca\xfe\xba\xbe", "Mach-O (universal)"),
         (b"SQLite format 3\0", "SQLite"),
         (b"bplist00", "binary plist"),
-        (b"\x00\x00\x00\x18ftyp", "MPEG-4"),
-        (b"\x00\x00\x00\x20ftyp", "MPEG-4"),
         (b"ID3", "MP3"),
     ];
+    // ISO media files put "ftyp" and a brand after a 4-byte box size, whatever that size is.
+    if let Some(brand) = head
+        .get(4..12)
+        .filter(|b| b.starts_with(b"ftyp"))
+        .map(|b| &b[4..])
+    {
+        return Some(match brand {
+            b"heic" | b"heix" | b"mif1" | b"msf1" => "HEIF",
+            b"avif" | b"avis" => "AVIF",
+            b"qt  " => "QuickTime",
+            _ => "MPEG-4",
+        });
+    }
     SIGNATURES
         .iter()
         .find(|(magic, _)| head.starts_with(magic))
@@ -90,7 +101,10 @@ pub(super) fn describe(file: &OpenFile) -> (String, String, Option<String>) {
     let hash = sha256(&path).ok();
     let unknown = || s.info_unknown.to_owned();
     let text = [
-        (s.info_size, (s.bytes)(file.byte_len())),
+        (
+            s.info_size,
+            (s.bytes)(std::fs::metadata(&path).map_or(file.byte_len(), |m| m.len())),
+        ),
         (s.info_modified, modified.unwrap_or_else(unknown)),
         (s.info_kind, file.kind_name().unwrap_or_else(unknown)),
         (
@@ -126,6 +140,13 @@ mod tests {
         assert_eq!(detected_format(b"%PDF-1.7\n"), Some("PDF"));
         assert_eq!(detected_format(b"\x89PNG\r\n\x1a\n...."), Some("PNG"));
         assert_eq!(detected_format(b"PK\x03\x04rest"), Some("ZIP"));
+        assert_eq!(detected_format(b"\0\0\0\x18ftypheic...."), Some("HEIF"));
+        assert_eq!(detected_format(b"\0\0\0\x1cftypavif...."), Some("AVIF"));
+        assert_eq!(
+            detected_format(b"\0\0\0\x14ftypqt  ...."),
+            Some("QuickTime")
+        );
+        assert_eq!(detected_format(b"\0\0\0\x1cftypisom...."), Some("MPEG-4"));
         assert_eq!(detected_format(b"plain text"), None);
         assert_eq!(detected_format(b""), None);
     }
