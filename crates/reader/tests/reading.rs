@@ -248,3 +248,37 @@ fn keeps_a_cp949_character_split_by_a_page_on_its_first_page() {
     assert!(Encoding::Cp949.decode(&first).unwrap().ends_with('한'));
     assert_eq!(Encoding::Cp949.decode(&second).as_deref(), Some("글"));
 }
+
+#[test]
+fn counts_and_finds_lines_across_pages() {
+    let mut bytes = b"a\n".repeat(PAGE_BYTES);
+    bytes.extend(b"last");
+    let sample = Sample::new(&bytes);
+    let mut doc = sample.open();
+    assert_eq!(doc.count_newlines(0, 0, b"\n", 1).unwrap(), 0);
+    assert_eq!(
+        doc.count_newlines(0, PAGE_BYTES as u64, b"\n", 1).unwrap(),
+        PAGE_BYTES as u64 / 2
+    );
+    assert_eq!(doc.count_newlines(4, 10, b"\n", 1).unwrap(), 3);
+    assert_eq!(doc.line_start(1, b"\n", 1).unwrap(), Some(0));
+    assert_eq!(doc.line_start(3, b"\n", 1).unwrap(), Some(4));
+    assert_eq!(
+        doc.line_start(PAGE_BYTES as u64 + 1, b"\n", 1).unwrap(),
+        Some(2 * PAGE_BYTES as u64)
+    );
+    assert_eq!(
+        doc.line_start(PAGE_BYTES as u64 + 2, b"\n", 1).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn counts_utf16_newlines_only_on_unit_boundaries() {
+    // "\u{0a0a}" holds the bytes 0A 0A; only the real "\n" (0A 00 at an even offset) counts.
+    let bytes = [0xff, 0xfe, 0x0a, 0x0a, 0x0a, 0x00, b'x', 0x00];
+    let sample = Sample::new(&bytes);
+    let mut doc = sample.open();
+    assert_eq!(doc.count_newlines(0, 8, &[0x0a, 0x00], 2).unwrap(), 1);
+    assert_eq!(doc.line_start(2, &[0x0a, 0x00], 2).unwrap(), Some(6));
+}

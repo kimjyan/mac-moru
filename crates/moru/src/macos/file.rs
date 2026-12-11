@@ -45,6 +45,10 @@ pub(super) struct OpenFile {
     pub url: Retained<NSURL>,
     document: Document,
     pub page: Page,
+    /// 1-based number of the line the current page starts in, counted from the file start.
+    pub first_line: u64,
+    /// A byte offset and the newlines before it, so paging counts only the bytes in between.
+    line_mark: (u64, u64),
     pub encoding: Option<Encoding>,
     /// What detection found, and what the user picked from View > Text Encoding instead.
     detected: Option<Encoding>,
@@ -79,6 +83,8 @@ impl OpenFile {
             url,
             document,
             page,
+            first_line: 1,
+            line_mark: (0, 0),
             encoding,
             detected: encoding,
             chosen: None,
@@ -93,6 +99,47 @@ impl OpenFile {
     pub fn choose_encoding(&mut self, encoding: Option<Encoding>) {
         self.chosen = encoding;
         self.encoding = encoding.or(self.detected);
+        // The line break bytes may differ in the new encoding.
+        self.line_mark = (0, 0);
+        if let Ok(before) = self.lines_before(self.page.offset()) {
+            self.first_line = before + 1;
+        }
+    }
+
+    /// Moves to the page holding the start of 1-based `line` and returns that byte offset.
+    pub fn go_to_line(&mut self, line: u64) -> io::Result<Option<u64>> {
+        let (newline, align) = self.newline();
+        let Some(at) = self.document.line_start(line, &newline, align)? else {
+            return Ok(None);
+        };
+        self.go_to(at.min(self.byte_len().saturating_sub(1)) / PAGE_BYTES as u64 + 1)?;
+        Ok(Some(at))
+    }
+
+    /// Newlines before `offset`, counted from the last place counted. Files that are not text
+    /// have no lines, so they are not scanned.
+    fn lines_before(&mut self, offset: u64) -> io::Result<u64> {
+        if self.encoding.is_none() {
+            return Ok(0);
+        }
+        let (newline, align) = self.newline();
+        let (at, lines) = self.line_mark;
+        let count = if offset >= at {
+            lines + self.document.count_newlines(at, offset, &newline, align)?
+        } else {
+            lines - self.document.count_newlines(offset, at, &newline, align)?
+        };
+        self.line_mark = (offset, count);
+        Ok(count)
+    }
+
+    /// The line break as the file stores it, and the step its characters start on.
+    fn newline(&self) -> (Vec<u8>, u64) {
+        match self.encoding {
+            Some(e @ (Encoding::Utf16Le | Encoding::Utf16Be)) => (e.encode("\n"), 2),
+            Some(e) => (e.encode("\n"), 1),
+            None => (b"\n".to_vec(), 1),
+        }
     }
 
     pub fn chosen_encoding(&self) -> Option<Encoding> {
@@ -176,6 +223,7 @@ impl OpenFile {
             io::Error::new(io::ErrorKind::InvalidInput, strings().page_starts_at_one)
         })?;
         self.page = self.document.read_page(index)?;
+        self.first_line = self.lines_before(self.page.offset())? + 1;
         Ok(())
     }
 }
@@ -331,6 +379,23 @@ mod tests {
             (file.encoding, file.chosen_encoding()),
             (Some(Encoding::Utf8), None)
         );
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn numbers_lines_across_pages_and_goes_to_a_line() {
+        let path = std::env::temp_dir().join(format!("moru-lines-{}.txt", std::process::id()));
+        std::fs::write(&path, "a\n".repeat(moru_reader::PAGE_BYTES)).unwrap();
+        let mut file = OpenFile::open(NSURL::from_file_path(&path).unwrap()).unwrap();
+        assert_eq!(file.first_line, 1);
+        file.go_to(2).unwrap();
+        assert_eq!(file.first_line, moru_reader::PAGE_BYTES as u64 / 2 + 1);
+        let half = moru_reader::PAGE_BYTES as u64 / 2;
+        assert_eq!(file.go_to_line(half + 3).unwrap(), Some(2 * half + 4));
+        assert_eq!(file.page_number(), 2);
+        assert_eq!(file.go_to_line(3).unwrap(), Some(4));
+        assert_eq!((file.page_number(), file.first_line), (1, 1));
+        assert_eq!(file.go_to_line(10 * half).unwrap(), None);
         std::fs::remove_file(&path).unwrap();
     }
 }
