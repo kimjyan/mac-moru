@@ -2,6 +2,7 @@ mod askpass;
 mod file;
 mod files_sidebar;
 mod info;
+mod line_ruler;
 mod markdown;
 mod menu;
 mod pty;
@@ -80,7 +81,26 @@ define_class!(
         // on the one in use and need an open file.
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> Bool {
-            if item.action() != Some(sel!(chooseEncoding:)) {
+            let action = item.action();
+            let toggle = |name| {
+                item.setState(if settings::view_flag(name) {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
+                Bool::YES
+            };
+            if action == Some(sel!(toggleLineNumbers:)) {
+                return toggle(settings::LINE_NUMBERS);
+            }
+            if action == Some(sel!(toggleWrap:)) {
+                return toggle(settings::WRAP_LINES);
+            }
+            if action == Some(sel!(goToLine:)) {
+                let current = self.ivars().file.borrow();
+                return Bool::new(current.as_ref().is_some_and(|f| f.encoding.is_some()));
+            }
+            if action != Some(sel!(chooseEncoding:)) {
                 return Bool::YES;
             }
             let current = self.ivars().file.borrow();
@@ -390,6 +410,44 @@ define_class!(
             ui.display(file, Mode::Text);
         }
 
+        #[unsafe(method(toggleLineNumbers:))]
+        fn toggle_line_numbers(&self, _: Option<&AnyObject>) {
+            let on = !settings::view_flag(settings::LINE_NUMBERS);
+            settings::set_view_flag(settings::LINE_NUMBERS, on);
+            self.ui().set_line_numbers(on);
+        }
+
+        #[unsafe(method(toggleWrap:))]
+        fn toggle_wrap(&self, _: Option<&AnyObject>) {
+            let on = !settings::view_flag(settings::WRAP_LINES);
+            settings::set_view_flag(settings::WRAP_LINES, on);
+            self.ui().set_wrap(on);
+        }
+
+        #[unsafe(method(goToLine:))]
+        fn go_to_line(&self, _: Option<&AnyObject>) {
+            let first = match self.ivars().file.borrow().as_ref() {
+                Some(file) if file.encoding.is_some() => file.first_line,
+                _ => return,
+            };
+            let Some(line) = self.ask_line(first) else { return };
+            let ui = self.ui();
+            let mut current = self.ivars().file.borrow_mut();
+            let Some(file) = current.as_mut() else { return };
+            match file.go_to_line(line) {
+                Ok(Some(at)) => {
+                    self.hide_terminal();
+                    ui.display(file, Mode::Text);
+                    ui.select_line(file, at);
+                }
+                Ok(None) => NSBeep(),
+                Err(error) => {
+                    drop(current);
+                    self.alert(strings().cannot_open_page, &error_text(&error));
+                }
+            }
+        }
+
         #[unsafe(method(showFind:))]
         fn show_find(&self, _: Option<&AnyObject>) {
             if self.switch_off_preview() {
@@ -497,6 +555,31 @@ impl Delegate {
     }
 
     /// Moves to the next or previous match of the find bar's text anywhere in the file.
+    /// Asks for a 1-based line number; `None` when cancelled or not a number.
+    fn ask_line(&self, first: u64) -> Option<u64> {
+        let s = strings();
+        let field =
+            objc2_app_kit::NSTextField::textFieldWithString(&NSString::from_str(""), self.mtm());
+        field.setFrameSize(objc2_foundation::NSSize::new(200.0, 24.0));
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(s.go_to_line.trim_end_matches('…')));
+        alert.setInformativeText(&NSString::from_str(&(s.go_to_line_info)(first)));
+        alert.addButtonWithTitle(&NSString::from_str(s.ok));
+        alert.addButtonWithTitle(&NSString::from_str(s.cancel));
+        alert.setAccessoryView(Some(&field));
+        alert.window().setInitialFirstResponder(Some(&field));
+        if alert.runModal() != NSAlertFirstButtonReturn {
+            return None;
+        }
+        field
+            .stringValue()
+            .to_string()
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&n| n > 0)
+    }
+
     fn find_step(&self, forward: bool) {
         let query = unsafe {
             NSPasteboard::pasteboardWithName(NSPasteboardNameFind)

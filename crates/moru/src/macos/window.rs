@@ -1,6 +1,7 @@
 use super::file::{Mode, OpenFile, Rendered};
 use super::files_sidebar;
-use super::settings::Settings;
+use super::line_ruler::{line_range, LineRuler};
+use super::settings::{self, Settings};
 use super::slide::{self, Slide};
 use super::strings::strings;
 use super::Delegate;
@@ -48,6 +49,9 @@ pub(super) struct ReaderWindow {
     modes: Retained<NSSegmentedControl>,
     scroll: Retained<NSScrollView>,
     text: Retained<NSTextView>,
+    ruler: Retained<LineRuler>,
+    /// View > Show Line Numbers; the ruler shows only in the text view.
+    line_numbers: Cell<bool>,
     preview: Option<Retained<QLPreviewView>>,
     markdown_view: Retained<WKWebView>,
     /// Base URL and markdown file URL last loaded into `markdown_view`, for its navigation policy.
@@ -165,6 +169,9 @@ impl ReaderWindow {
         text.setTextContainerInset(NSSize::new(28.0, 20.0));
         text.setBackgroundColor(&paper());
         scroll.setBackgroundColor(&paper());
+        let ruler = LineRuler::new(&scroll, &text);
+        scroll.setVerticalRulerView(Some(&ruler));
+        scroll.setHasVerticalRuler(true);
         // The scroll view insets its own content below the title bar, so text scrolls under it.
         fill(&reader, &scroll, 0.0, FOOTER_HEIGHT);
 
@@ -252,7 +259,7 @@ impl ReaderWindow {
         fill_below(&root, &terminal_slot, &top, 0.0);
         terminal_slot.setHidden(true);
 
-        Self {
+        let this = Self {
             window,
             sidebar,
             status_bar,
@@ -262,6 +269,8 @@ impl ReaderWindow {
             modes,
             scroll,
             text,
+            ruler,
+            line_numbers: Cell::new(settings::view_flag(settings::LINE_NUMBERS)),
             preview,
             markdown_view,
             markdown_document: RefCell::default(),
@@ -275,7 +284,9 @@ impl ReaderWindow {
             page_total,
             previous,
             next,
-        }
+        };
+        this.set_wrap(settings::view_flag(settings::WRAP_LINES));
+        this
     }
 
     /// 터미널을 넣을 칸과, 터미널을 보이는 동안 숨길 화면.
@@ -323,6 +334,45 @@ impl ReaderWindow {
 
     /// Selects the match of `query` that starts at file offset `at` and flashes it. A match that
     /// runs past the page end is selected up to the end of the page.
+    /// Selects and flashes the line that starts at file offset `at`.
+    pub fn select_line(&self, file: &OpenFile, at: u64) {
+        let Some(start) = file.encoding.and_then(|e| e.units_before(&file.page, at)) else {
+            return;
+        };
+        let range = line_range(&self.text.string(), start);
+        self.window.makeFirstResponder(Some(&self.text));
+        self.text.setSelectedRange(range);
+        self.text.scrollRangeToVisible(range);
+        self.text.showFindIndicatorForRange(range);
+    }
+
+    pub fn set_line_numbers(&self, on: bool) {
+        self.line_numbers.set(on);
+        self.scroll
+            .setRulersVisible(on && self.mode() == Mode::Text);
+    }
+
+    /// Wraps long lines at the window edge, or lets them run on with a horizontal scroller.
+    pub fn set_wrap(&self, wrap: bool) {
+        let Some(container) = (unsafe { self.text.textContainer() }) else {
+            return;
+        };
+        let far = 1.0e7;
+        self.scroll.setHasHorizontalScroller(!wrap);
+        self.text.setHorizontallyResizable(!wrap);
+        self.text.setMaxSize(NSSize::new(far, far));
+        container.setWidthTracksTextView(wrap);
+        if wrap {
+            let width = self.scroll.contentSize().width;
+            self.text
+                .setFrameSize(NSSize::new(width, self.text.frame().size.height));
+        } else {
+            container.setContainerSize(NSSize::new(far, far));
+        }
+        // Re-lays out text already shown so the change takes effect without reopening the file.
+        self.text.sizeToFit();
+    }
+
     pub fn select_match(&self, file: &OpenFile, at: u64, query: &str) {
         let Some(start) = file.encoding.and_then(|e| e.units_before(&file.page, at)) else {
             return;
@@ -421,10 +471,16 @@ impl ReaderWindow {
             };
             self.text.setFont(Some(&font));
             self.text.setTextColor(Some(&NSColor::textColor()));
+            if mode == Mode::Text {
+                let lines = content.matches('\n').count() as u64;
+                self.ruler.show(file.first_line, lines);
+            }
             self.text.setString(&NSString::from_str(&content));
             self.text.setSelectedRange(NSRange::new(0, 0));
             self.text.scrollRangeToVisible(NSRange::new(0, 0));
         }
+        self.scroll
+            .setRulersVisible(self.line_numbers.get() && mode == Mode::Text);
 
         if !self.revealing.get() {
             self.cross_fade(&old);
@@ -823,7 +879,7 @@ fn fade_in(view: &NSView, seconds: f64) {
 }
 
 /// The window's paper ground: warm grey-white in light mode, lacquer in dark mode.
-fn paper() -> Retained<NSColor> {
+pub(super) fn paper() -> Retained<NSColor> {
     dynamic((0.969, 0.965, 0.949), (0.090, 0.086, 0.082))
 }
 
