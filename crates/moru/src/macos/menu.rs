@@ -51,6 +51,7 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
     let s = strings();
     let file = submenu(&NSString::from_str(s.file_menu));
     let edit = submenu(&NSString::from_str(s.edit_menu));
+    let view = submenu(&NSString::from_str(s.view_menu));
     // Each selector is a single-sender AppKit action. Standard commands use the responder chain.
     unsafe {
         let settings = application.addItemWithTitle_action_keyEquivalent(
@@ -164,5 +165,30 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
             .setTarget(Some(delegate));
         }
     }
+    // Tag 0 is automatic; the rest index ENCODINGS from 1. The delegate checks the current one.
+    let encodings = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(s.text_encoding));
+    let names = std::iter::once(s.encoding_auto).chain(super::ENCODINGS.iter().map(|e| e.label()));
+    for (tag, name) in names.enumerate() {
+        let item = unsafe {
+            encodings.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(name),
+                Some(sel!(chooseEncoding:)),
+                ns_string!(""),
+            )
+        };
+        item.setTag(tag as isize);
+        unsafe { item.setTarget(Some(delegate)) };
+        if tag == 0 {
+            encodings.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+    }
+    unsafe {
+        view.addItemWithTitle_action_keyEquivalent(
+            &NSString::from_str(s.text_encoding),
+            None,
+            ns_string!(""),
+        )
+    }
+    .setSubmenu(Some(&encodings));
     app.setMainMenu(Some(&bar));
 }

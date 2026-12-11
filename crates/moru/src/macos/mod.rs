@@ -31,8 +31,9 @@ use self::ssh_window::SshWindow;
 use self::strings::{error_text, strings};
 use self::terminal_pane::TerminalPane;
 use self::window::ReaderWindow;
+use moru_reader::Encoding;
 use objc2::rc::{autoreleasepool, Retained};
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
@@ -41,8 +42,9 @@ use objc2_app_kit::{
     NSTextFieldDelegate,
 };
 use objc2_app_kit::{
-    NSBeep, NSDocumentController, NSDragOperation, NSDraggingInfo, NSPasteboard,
-    NSPasteboardNameFind, NSPasteboardTypeString, NSWindowDelegate, NSWorkspace,
+    NSBeep, NSControlStateValueOff, NSControlStateValueOn, NSDocumentController, NSDragOperation,
+    NSDraggingInfo, NSMenuItem, NSMenuItemValidation, NSPasteboard, NSPasteboardNameFind,
+    NSPasteboardTypeString, NSWindowDelegate, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString,
@@ -72,6 +74,29 @@ define_class!(
     struct Delegate;
 
     unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSMenuItemValidation for Delegate {
+        // Every menu item that targets the delegate is enabled; encoding items also show a check
+        // on the one in use and need an open file.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> Bool {
+            if item.action() != Some(sel!(chooseEncoding:)) {
+                return Bool::YES;
+            }
+            let current = self.ivars().file.borrow();
+            let Some(file) = current.as_ref() else {
+                item.setState(NSControlStateValueOff);
+                return Bool::NO;
+            };
+            let chosen = file.chosen_encoding().map_or(0, encoding_tag);
+            item.setState(if item.tag() == chosen {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            });
+            Bool::YES
+        }
+    }
     unsafe impl NSApplicationDelegate for Delegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_launch(&self, _: &NSNotification) {
@@ -354,6 +379,17 @@ define_class!(
             }
         }
 
+        #[unsafe(method(chooseEncoding:))]
+        fn choose_encoding(&self, sender: &NSMenuItem) {
+            let ui = self.ui();
+            let mut current = self.ivars().file.borrow_mut();
+            let Some(file) = current.as_mut() else { return };
+            let tag = sender.tag();
+            file.choose_encoding(ENCODINGS.get((tag as usize).wrapping_sub(1)).copied());
+            // A deliberate choice is meant to be read, so leave the preview and hex for text.
+            ui.display(file, Mode::Text);
+        }
+
         #[unsafe(method(showFind:))]
         fn show_find(&self, _: Option<&AnyObject>) {
             if self.switch_off_preview() {
@@ -508,6 +544,7 @@ impl Delegate {
         let Ok(mut file) = OpenFile::open(old.url.clone()) else {
             return;
         };
+        file.choose_encoding(old.chosen_encoding());
         let page = old.page_number().min(file.page_count());
         if page > 1 && file.go_to(page).is_err() {
             return;
@@ -567,6 +604,21 @@ pub(super) fn run() -> ExitCode {
         app.run();
     });
     ExitCode::SUCCESS
+}
+
+/// Encodings offered in View > Text Encoding, after "Automatic".
+pub(super) const ENCODINGS: [Encoding; 4] = [
+    Encoding::Utf8,
+    Encoding::Utf16Le,
+    Encoding::Utf16Be,
+    Encoding::Cp949,
+];
+
+fn encoding_tag(encoding: Encoding) -> isize {
+    ENCODINGS
+        .iter()
+        .position(|&e| e == encoding)
+        .map_or(0, |i| i as isize + 1)
 }
 
 /// The first non-folder file URL on a drag's pasteboard.
