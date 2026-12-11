@@ -17,6 +17,7 @@ mod ssh_editor;
 mod ssh_store;
 mod ssh_window;
 mod strings;
+mod structured;
 mod terminal;
 mod terminal_pane;
 mod window;
@@ -210,7 +211,7 @@ define_class!(
                     // Following a link from a rendered page keeps linked markdown rendered.
                     if self.open(url) {
                         if let Some(file) = self.ivars().file.borrow().as_ref() {
-                            if file.markdown.is_some() {
+                            if file.rendered.is_some() {
                                 self.ui().display(file, Mode::Preview);
                             }
                         }

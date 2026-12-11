@@ -1,5 +1,6 @@
 use super::markdown;
 use super::strings::strings;
+use super::structured::{self, Kind};
 use moru_reader::{Document, Encoding, Page, PAGE_BYTES};
 use objc2::rc::Retained;
 use objc2_foundation::{ns_string, NSURL};
@@ -18,13 +19,35 @@ pub(super) enum Mode {
     Hex,
 }
 
+pub(super) enum Rendered {
+    Markdown(String),
+    Data(Kind, String),
+}
+
+impl Rendered {
+    pub fn html(&self, allow_remote_images: bool) -> String {
+        match self {
+            Self::Markdown(source) => markdown::render_html(source, allow_remote_images),
+            Self::Data(kind, source) => structured::render_html(*kind, source),
+        }
+    }
+
+    /// The status line's name for what the preview shows.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Markdown(_) => strings().markdown,
+            Self::Data(kind, _) => kind.label(),
+        }
+    }
+}
+
 pub(super) struct OpenFile {
     pub url: Retained<NSURL>,
     document: Document,
     pub page: Page,
     pub encoding: Option<Encoding>,
-    /// Whole-file source, present only for markdown files that can be rendered.
-    pub markdown: Option<String>,
+    /// Whole-file source for the rendered preview: markdown, JSON, XML, YAML, CSV or TSV.
+    pub rendered: Option<Rendered>,
     /// Size and modification time when read, to notice later changes on disk.
     stamp: Option<(u64, SystemTime)>,
     /// Byte offset of the last match `find` moved to, and the search it answered.
@@ -41,15 +64,20 @@ impl OpenFile {
         let mut document = Document::open(&path)?;
         let page = document.read_page(0)?;
         let encoding = Encoding::detect(&page);
-        let markdown = is_markdown(&url)
-            .then(|| markdown::read_source(&path))
-            .flatten();
+        let data = url
+            .pathExtension()
+            .and_then(|e| Kind::for_extension(&e.to_string()));
+        let rendered = if is_markdown(&url) {
+            markdown::read_source(&path).map(Rendered::Markdown)
+        } else {
+            data.and_then(|kind| Some(Rendered::Data(kind, markdown::read_source(&path)?)))
+        };
         Ok(Self {
             url,
             document,
             page,
             encoding,
-            markdown,
+            rendered,
             stamp,
             last_match: None,
             last_search: (String::new(), false),
@@ -63,8 +91,11 @@ impl OpenFile {
     }
 
     pub fn initial_mode(&self, markdown_preview: bool) -> Mode {
-        if markdown_preview && self.markdown.is_some() {
-            return Mode::Preview;
+        match &self.rendered {
+            Some(Rendered::Markdown(_)) if markdown_preview => return Mode::Preview,
+            // Structured data is what the preview is for; the text view keeps it as written.
+            Some(Rendered::Data(..)) => return Mode::Preview,
+            _ => {}
         }
         if self.byte_len() > 0 && self.file_type().as_deref().is_some_and(prefers_preview) {
             Mode::Preview
