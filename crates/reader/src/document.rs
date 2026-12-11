@@ -4,8 +4,11 @@ use std::ops::Range;
 use std::path::Path;
 
 pub const PAGE_BYTES: usize = 16 * 1024;
-// Four bytes on either side cover both a UTF-8 scalar and a UTF-16 surrogate pair.
-const CONTEXT: u64 = 4;
+// Bytes read on either side of a page. Four cover a UTF-8 scalar and a UTF-16 surrogate pair;
+// CP949 needs the run of high bytes before a cut to tell a lead byte from a trail byte.
+// shortcut: a run of Hangul longer than this without a space or ASCII byte is assumed to start
+// on a character boundary; widen it if real files break.
+const CONTEXT: u64 = 64;
 
 pub struct Document {
     file: File,

@@ -1,4 +1,5 @@
 //! Read-only, bounded file access and renderers shared by viewer front ends.
+mod cp949;
 mod document;
 mod hex;
 mod text;

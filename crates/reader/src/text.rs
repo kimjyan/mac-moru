@@ -1,3 +1,4 @@
+use crate::cp949;
 use crate::Page;
 use std::str;
 
@@ -6,6 +7,8 @@ pub enum Encoding {
     Utf8,
     Utf16Le,
     Utf16Be,
+    /// Korean Windows code page 949, a superset of EUC-KR.
+    Cp949,
 }
 
 impl Encoding {
@@ -19,7 +22,16 @@ impl Encoding {
             [0xfe, 0xff, ..] => Self::Utf16Be,
             _ => Self::Utf8,
         };
-        candidate.decode(first).map(|_| candidate)
+        if candidate.decode(first).is_some() {
+            return Some(candidate);
+        }
+        // Not UTF-8: old Korean text in CP949 still reads, as long as it holds Hangul.
+        let hangul = |c: char| ('\u{ac00}'..='\u{d7a3}').contains(&c);
+        (candidate == Self::Utf8
+            && Self::Cp949
+                .decode(first)
+                .is_some_and(|t| t.chars().any(hangul)))
+        .then_some(Self::Cp949)
     }
 
     pub fn label(self) -> &'static str {
@@ -27,6 +39,7 @@ impl Encoding {
             Self::Utf8 => "UTF-8",
             Self::Utf16Le => "UTF-16 LE",
             Self::Utf16Be => "UTF-16 BE",
+            Self::Cp949 => "CP949 (EUC-KR)",
         }
     }
 
@@ -36,6 +49,7 @@ impl Encoding {
             Self::Utf8 => text.as_bytes().to_vec(),
             Self::Utf16Le => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
             Self::Utf16Be => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+            Self::Cp949 => cp949::encode(text),
         }
     }
 
@@ -62,6 +76,7 @@ impl Encoding {
                     .collect::<Result<String, _>>()
                     .ok()?
             }
+            Self::Cp949 => String::from_utf16(&cp949::decode_units(bytes)?).ok()?,
         };
         text.chars()
             .all(|c| !c.is_control() || matches!(c, '\t' | '\r' | '\n' | '\u{000c}'))
@@ -86,6 +101,7 @@ impl Encoding {
                     .count(),
             ),
             Self::Utf16Le | Self::Utf16Be => Some((pos - start) / 2),
+            Self::Cp949 => Some(cp949::decode_units(&data[start..pos])?.len()),
         }
     }
 
@@ -94,8 +110,9 @@ impl Encoding {
             Self::Utf8 => &[0xef, 0xbb, 0xbf],
             Self::Utf16Le => &[0xff, 0xfe],
             Self::Utf16Be => &[0xfe, 0xff],
+            Self::Cp949 => &[],
         };
-        if bytes.starts_with(bom) {
+        if !bom.is_empty() && bytes.starts_with(bom) {
             bom.len()
         } else {
             0
@@ -126,6 +143,7 @@ impl Encoding {
                     return cut + 2;
                 }
             }
+            Self::Cp949 if cut < data.len() && cp949::splits_pair(data, cut) => return cut + 1,
             _ => {}
         }
         cut

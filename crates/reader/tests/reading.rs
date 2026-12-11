@@ -209,3 +209,42 @@ fn counts_decoded_units_before_a_byte_offset() {
     let page = doc.read_page(0).unwrap();
     assert_eq!(Encoding::Utf16Le.units_before(&page, 4), Some(1));
 }
+
+/// "한글" in CP949.
+const HANGUL_CP949: [u8; 4] = [0xc7, 0xd1, 0xb1, 0xdb];
+
+#[test]
+fn detects_and_decodes_cp949() {
+    let mut bytes = b"A ".to_vec();
+    bytes.extend(HANGUL_CP949);
+    bytes.extend(b"\n");
+    let sample = Sample::new(&bytes);
+    let page = sample.open().read_page(0).unwrap();
+    assert_eq!(Encoding::detect(&page), Some(Encoding::Cp949));
+    assert_eq!(Encoding::Cp949.decode(&page).as_deref(), Some("A 한글\n"));
+    assert_eq!(Encoding::Cp949.encode("한글"), HANGUL_CP949);
+    assert_eq!(Encoding::Cp949.units_before(&page, 4), Some(3));
+}
+
+#[test]
+fn keeps_utf8_and_hangul_free_bytes_out_of_cp949() {
+    let sample = Sample::new("한글".as_bytes());
+    let page = sample.open().read_page(0).unwrap();
+    assert_eq!(Encoding::detect(&page), Some(Encoding::Utf8));
+    // Valid CP949 pairs, but not Hangul: more likely some other legacy or binary data.
+    let sample = Sample::new(&[0xa1, 0xa1, 0xa1, 0xa2]);
+    let page = sample.open().read_page(0).unwrap();
+    assert_eq!(Encoding::detect(&page), None);
+}
+
+#[test]
+fn keeps_a_cp949_character_split_by_a_page_on_its_first_page() {
+    let mut bytes = b"a".repeat(PAGE_BYTES - 1);
+    bytes.extend(HANGUL_CP949);
+    let sample = Sample::new(&bytes);
+    let mut doc = sample.open();
+    let first = doc.read_page(0).unwrap();
+    let second = doc.read_page(1).unwrap();
+    assert!(Encoding::Cp949.decode(&first).unwrap().ends_with('한'));
+    assert_eq!(Encoding::Cp949.decode(&second).as_deref(), Some("글"));
+}
