@@ -46,6 +46,9 @@ pub(super) struct OpenFile {
     document: Document,
     pub page: Page,
     pub encoding: Option<Encoding>,
+    /// What detection found, and what the user picked from View > Text Encoding instead.
+    detected: Option<Encoding>,
+    chosen: Option<Encoding>,
     /// Whole-file source for the rendered preview: markdown, JSON, XML, YAML, CSV or TSV.
     pub rendered: Option<Rendered>,
     /// Size and modification time when read, to notice later changes on disk.
@@ -77,11 +80,23 @@ impl OpenFile {
             document,
             page,
             encoding,
+            detected: encoding,
+            chosen: None,
             rendered,
             stamp,
             last_match: None,
             last_search: (String::new(), false),
         })
+    }
+
+    /// Reads the text as `encoding`, or as detected when `None`.
+    pub fn choose_encoding(&mut self, encoding: Option<Encoding>) {
+        self.chosen = encoding;
+        self.encoding = encoding.or(self.detected);
+    }
+
+    pub fn chosen_encoding(&self) -> Option<Encoding> {
+        self.chosen
     }
 
     /// True when the file on disk differs from what was read; a vanished file counts as unchanged.
@@ -210,6 +225,7 @@ fn prefers_preview(file_type: &UTType) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{belongs_in_recents, first_openable, is_markdown, OpenFile};
+    use moru_reader::Encoding;
     use objc2_foundation::{NSString, NSURL};
     use std::io::Write;
 
@@ -297,5 +313,24 @@ mod tests {
         assert!(belongs_in_recents(std::path::Path::new(
             "/Users/me/notes.txt"
         )));
+    }
+
+    #[test]
+    fn a_chosen_encoding_overrides_detection_until_cleared() {
+        let path = std::env::temp_dir().join(format!("moru-enc-{}.txt", std::process::id()));
+        std::fs::write(&path, "plain").unwrap();
+        let mut file = OpenFile::open(NSURL::from_file_path(&path).unwrap()).unwrap();
+        assert_eq!(file.encoding, Some(Encoding::Utf8));
+        file.choose_encoding(Some(Encoding::Cp949));
+        assert_eq!(
+            (file.encoding, file.chosen_encoding()),
+            (Some(Encoding::Cp949), Some(Encoding::Cp949))
+        );
+        file.choose_encoding(None);
+        assert_eq!(
+            (file.encoding, file.chosen_encoding()),
+            (Some(Encoding::Utf8), None)
+        );
+        std::fs::remove_file(&path).unwrap();
     }
 }
