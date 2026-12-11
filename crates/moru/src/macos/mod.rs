@@ -38,7 +38,8 @@ use objc2_app_kit::{
     NSModalResponseOK, NSOpenPanel, NSSplitView, NSSplitViewDelegate, NSTextFieldDelegate,
 };
 use objc2_app_kit::{
-    NSDocumentController, NSDragOperation, NSDraggingInfo, NSWindowDelegate, NSWorkspace,
+    NSBeep, NSDocumentController, NSDragOperation, NSDraggingInfo, NSPasteboard,
+    NSPasteboardNameFind, NSPasteboardTypeString, NSWindowDelegate, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString,
@@ -328,6 +329,23 @@ define_class!(
             self.navigate(|file| Some(file.page_number() + 1));
         }
 
+        #[unsafe(method(showFind:))]
+        fn show_find(&self, _: Option<&AnyObject>) {
+            if self.switch_off_preview() {
+                self.ui().show_find_bar();
+            }
+        }
+
+        #[unsafe(method(findNext:))]
+        fn find_next(&self, _: Option<&AnyObject>) {
+            self.find_step(true);
+        }
+
+        #[unsafe(method(findPrevious:))]
+        fn find_previous(&self, _: Option<&AnyObject>) {
+            self.find_step(false);
+        }
+
         #[unsafe(method(checkFileOnDisk:))]
         fn check_file_on_disk(&self, _: Option<&AnyObject>) {
             self.reload_if_changed();
@@ -385,6 +403,55 @@ impl Delegate {
                     &error_text(&err),
                 );
                 false
+            }
+        }
+    }
+
+    /// Leaves the preview for text (or hex) so find has something to search. False with no file.
+    fn switch_off_preview(&self) -> bool {
+        let current = self.ivars().file.borrow();
+        let Some(file) = current.as_ref() else {
+            return false;
+        };
+        let ui = self.ui();
+        if ui.mode() == Mode::Preview {
+            ui.display(file, Mode::Text);
+        }
+        true
+    }
+
+    /// Moves to the next or previous match of the find bar's text anywhere in the file.
+    fn find_step(&self, forward: bool) {
+        let query = unsafe {
+            NSPasteboard::pasteboardWithName(NSPasteboardNameFind)
+                .stringForType(NSPasteboardTypeString)
+        }
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+        if query.is_empty() {
+            if self.switch_off_preview() {
+                self.ui().show_find_bar();
+            }
+            return;
+        }
+        let ui = self.ui();
+        let mut current = self.ivars().file.borrow_mut();
+        let Some(file) = current.as_mut() else { return };
+        match file.find(&query, forward) {
+            Ok(Some(ordinal)) => {
+                let mode = match ui.mode() {
+                    Mode::Preview => Mode::Text,
+                    mode => mode,
+                };
+                ui.display(file, mode);
+                if ui.mode() == Mode::Text {
+                    ui.select_match(&query, ordinal);
+                }
+            }
+            Ok(None) => NSBeep(),
+            Err(err) => {
+                drop(current);
+                self.alert(strings().cannot_open_page, &error_text(&err));
             }
         }
     }

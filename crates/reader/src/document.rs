@@ -40,6 +40,49 @@ impl Document {
         self.byte_len.div_ceil(PAGE_BYTES as u64).max(1)
     }
 
+    /// Offset of the first match starting at or after `from` (`forward`), or of the last match
+    /// starting before `from` (backward). Byte-exact, so case-sensitive.
+    pub fn find(&mut self, needle: &[u8], from: u64, forward: bool) -> io::Result<Option<u64>> {
+        const CHUNK: u64 = 1 << 20;
+        let n = needle.len() as u64;
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut read = |start: u64, end: u64| -> io::Result<Vec<u8>> {
+            let mut data = vec![0; end.saturating_sub(start) as usize];
+            self.file.seek(SeekFrom::Start(start))?;
+            self.file.read_exact(&mut data)?;
+            Ok(data)
+        };
+        let len = self.byte_len;
+        if forward {
+            let mut start = from;
+            while start < len {
+                let data = read(start, (start + CHUNK + n - 1).min(len))?;
+                if let Some(i) = data.windows(needle.len()).position(|w| w == needle) {
+                    return Ok(Some(start + i as u64));
+                }
+                start += CHUNK;
+            }
+        } else {
+            // Matches must start before `end`.
+            let mut end = from.min(len);
+            while end > 0 {
+                let start = end.saturating_sub(CHUNK);
+                let data = read(start, (end + n - 1).min(len))?;
+                let last = data
+                    .windows(needle.len())
+                    .enumerate()
+                    .rfind(|&(i, w)| start + (i as u64) < end && w == needle);
+                if let Some((i, _)) = last {
+                    return Ok(Some(start + i as u64));
+                }
+                end = start;
+            }
+        }
+        Ok(None)
+    }
+
     pub fn read_page(&mut self, index: u64) -> io::Result<Page> {
         if index >= self.page_count() {
             return Err(io::Error::new(
