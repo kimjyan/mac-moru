@@ -1,6 +1,7 @@
 mod askpass;
 mod file;
 mod files_sidebar;
+mod info;
 mod markdown;
 mod menu;
 mod pty;
@@ -33,9 +34,10 @@ use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
-    NSApplicationDelegate, NSApplicationTerminateReply, NSControlTextEditingDelegate,
-    NSModalResponseOK, NSOpenPanel, NSSplitView, NSSplitViewDelegate, NSTextFieldDelegate,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
+    NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply,
+    NSControlTextEditingDelegate, NSModalResponseOK, NSOpenPanel, NSSplitView, NSSplitViewDelegate,
+    NSTextFieldDelegate,
 };
 use objc2_app_kit::{
     NSBeep, NSDocumentController, NSDragOperation, NSDraggingInfo, NSPasteboard,
@@ -327,6 +329,28 @@ define_class!(
         #[unsafe(method(nextPage:))]
         fn next_page(&self, _: Option<&AnyObject>) {
             self.navigate(|file| Some(file.page_number() + 1));
+        }
+
+        #[unsafe(method(showInfo:))]
+        fn show_info(&self, _: Option<&AnyObject>) {
+            let current = self.ivars().file.borrow();
+            let Some(file) = current.as_ref() else { return };
+            let (name, text, hash) = info::describe(file);
+            drop(current);
+            let s = strings();
+            let alert = NSAlert::new(self.mtm());
+            alert.setMessageText(&NSString::from_str(&name));
+            alert.setInformativeText(&NSString::from_str(&text));
+            alert.addButtonWithTitle(&NSString::from_str(s.ok));
+            if hash.is_some() {
+                alert.addButtonWithTitle(&NSString::from_str(s.copy_hash));
+            }
+            let response = alert.runModal();
+            if let Some(hash) = hash.filter(|_| response == NSAlertSecondButtonReturn) {
+                let board = NSPasteboard::generalPasteboard();
+                board.clearContents();
+                board.setString_forType(&NSString::from_str(&hash), unsafe { NSPasteboardTypeString });
+            }
         }
 
         #[unsafe(method(showFind:))]
