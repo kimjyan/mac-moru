@@ -140,6 +140,20 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
             Some(sel!(selectAll:)),
             ns_string!("a"),
         );
+        edit.addItem(&NSMenuItem::separatorItem(mtm));
+        // Find runs on the open file, so the delegate takes these, not the responder chain.
+        for (title, action, key) in [
+            (s.find, sel!(showFind:), "f"),
+            (s.find_next, sel!(findNext:), "g"),
+            (s.find_previous, sel!(findPrevious:), "G"),
+        ] {
+            edit.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(title),
+                Some(action),
+                &NSString::from_str(key),
+            )
+            .setTarget(Some(delegate));
+        }
     }
     app.setMainMenu(Some(&bar));
 }

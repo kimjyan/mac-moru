@@ -150,3 +150,29 @@ fn invalid_paths_and_a_truncated_open_file_return_errors() {
     assert!(Document::open(&std::env::temp_dir()).is_err());
     assert!(Document::open(&sample.0.with_extension("missing")).is_err());
 }
+
+#[test]
+fn finds_matches_across_pages_in_both_directions() {
+    let mut bytes = vec![b'.'; PAGE_BYTES * 3];
+    // One match straddles the first page boundary; another sits on the last page.
+    bytes[PAGE_BYTES - 2..PAGE_BYTES + 2].copy_from_slice(b"needle"[..4].as_ref());
+    bytes[PAGE_BYTES * 2 + 10..PAGE_BYTES * 2 + 14].copy_from_slice(b"need");
+    let sample = Sample::new(&bytes);
+    let mut doc = sample.open();
+    let first = PAGE_BYTES as u64 - 2;
+    let second = PAGE_BYTES as u64 * 2 + 10;
+    assert_eq!(doc.find(b"need", 0, true).unwrap(), Some(first));
+    assert_eq!(doc.find(b"need", first + 1, true).unwrap(), Some(second));
+    assert_eq!(doc.find(b"need", second + 1, true).unwrap(), None);
+    assert_eq!(doc.find(b"need", u64::MAX, false).unwrap(), Some(second));
+    assert_eq!(doc.find(b"need", second, false).unwrap(), Some(first));
+    assert_eq!(doc.find(b"need", first, false).unwrap(), None);
+    assert_eq!(doc.find(b"", 0, true).unwrap(), None);
+}
+
+#[test]
+fn encodes_a_query_like_the_file() {
+    assert_eq!(Encoding::Utf8.encode("é"), "é".as_bytes());
+    assert_eq!(Encoding::Utf16Le.encode("A한"), [0x41, 0x00, 0x5c, 0xd5]);
+    assert_eq!(Encoding::Utf16Be.encode("A한"), [0x00, 0x41, 0xd5, 0x5c]);
+}

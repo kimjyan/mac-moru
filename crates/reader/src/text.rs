@@ -30,6 +30,15 @@ impl Encoding {
         }
     }
 
+    /// The bytes `text` has in a file of this encoding, for searching the raw file.
+    pub fn encode(self, text: &str) -> Vec<u8> {
+        match self {
+            Self::Utf8 => text.as_bytes().to_vec(),
+            Self::Utf16Le => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            Self::Utf16Be => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+        }
+    }
+
     /// Each scalar belongs to the page containing its first byte.
     pub fn decode(self, page: &Page) -> Option<String> {
         let data = &page.data;

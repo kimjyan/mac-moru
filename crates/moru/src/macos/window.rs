@@ -14,8 +14,8 @@ use objc2_app_kit::{
     NSAccessibility, NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance,
     NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBackingStoreType, NSBox, NSBoxType, NSButton,
     NSColor, NSFont, NSImage, NSImageSymbolConfiguration, NSImageView, NSLayoutAttribute,
-    NSLayoutGuide, NSPasteboardTypeFileURL, NSScrollView, NSSegmentedControl, NSSplitView,
-    NSSplitViewDividerStyle, NSStackView, NSTextField, NSTextView,
+    NSLayoutGuide, NSMenuItem, NSPasteboardTypeFileURL, NSScrollView, NSSegmentedControl,
+    NSSplitView, NSSplitViewDividerStyle, NSStackView, NSTextField, NSTextView,
     NSTitlebarAccessoryViewController, NSTitlebarSeparatorStyle, NSUserInterfaceLayoutOrientation,
     NSView, NSVisualEffectMaterial, NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
@@ -159,6 +159,8 @@ impl ReaderWindow {
         text.setRichText(false);
         text.setEditable(false);
         text.setSelectable(true);
+        text.setUsesFindBar(true);
+        text.setIncrementalSearchingEnabled(true);
         // A text view takes file drops itself; let them fall through to the window.
         text.unregisterDraggedTypes();
         text.setTextContainerInset(NSSize::new(28.0, 20.0));
@@ -309,6 +311,31 @@ impl ReaderWindow {
         self.revealing.set(false);
         // The signature move: the file comes up from behind the paper; the bars stay still.
         fade_in(self.shown(), REVEAL);
+    }
+
+    /// Opens the find bar over the text or hex view.
+    pub fn show_find_bar(&self) {
+        // Tag 1 is NSTextFinderAction.showFindInterface.
+        let item = NSMenuItem::new(self.window.mtm());
+        item.setTag(1);
+        self.window.makeFirstResponder(Some(&self.text));
+        unsafe { self.text.performTextFinderAction(Some(&item)) };
+    }
+
+    /// Selects the `ordinal`-th (from 0) occurrence of `query` in the text view and flashes it.
+    pub fn select_match(&self, query: &str, ordinal: usize) {
+        let text = self.text.string().to_string();
+        let Some((at, _)) = text.match_indices(query).nth(ordinal) else {
+            return;
+        };
+        let range = NSRange::new(
+            text[..at].encode_utf16().count(),
+            query.encode_utf16().count(),
+        );
+        self.window.makeFirstResponder(Some(&self.text));
+        self.text.setSelectedRange(range);
+        self.text.scrollRangeToVisible(range);
+        self.text.showFindIndicatorForRange(range);
     }
 
     /// Shows a reread file in the same view, keeping the scroll position or following the end.

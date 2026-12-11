@@ -27,6 +27,8 @@ pub(super) struct OpenFile {
     pub markdown: Option<String>,
     /// Size and modification time when read, to notice later changes on disk.
     stamp: Option<(u64, SystemTime)>,
+    /// Byte offset of the last match `find` moved to.
+    last_match: Option<u64>,
 }
 
 impl OpenFile {
@@ -48,6 +50,7 @@ impl OpenFile {
             encoding,
             markdown,
             stamp,
+            last_match: None,
         })
     }
 
@@ -77,6 +80,31 @@ impl OpenFile {
 
     fn file_type(&self) -> Option<Retained<UTType>> {
         UTType::typeWithFilenameExtension(&*self.url.pathExtension()?)
+    }
+
+    /// Moves to the page holding the next (or previous) match of `query` in the whole file and
+    /// returns which match on that page it is, counting from 0. Case-sensitive.
+    pub fn find(&mut self, query: &str, forward: bool) -> io::Result<Option<usize>> {
+        let needle = self.encoding.unwrap_or(Encoding::Utf8).encode(query);
+        let page_end = self.page.offset() + self.page.bytes().len() as u64;
+        let from = match (self.last_match, forward) {
+            (Some(at), true) => at + 1,
+            (Some(at), false) => at,
+            (None, true) => self.page.offset(),
+            (None, false) => page_end,
+        };
+        let Some(at) = self.document.find(&needle, from, forward)? else {
+            return Ok(None);
+        };
+        self.go_to(at / PAGE_BYTES as u64 + 1)?;
+        self.last_match = Some(at);
+        let before = &self.page.bytes()[..(at - self.page.offset()) as usize];
+        Ok(Some(
+            before
+                .windows(needle.len())
+                .filter(|w| *w == needle)
+                .count(),
+        ))
     }
 
     pub fn byte_len(&self) -> u64 {
@@ -180,5 +208,33 @@ mod tests {
             !file.changed_on_disk(),
             "a vanished file keeps what is on screen"
         );
+    }
+
+    #[test]
+    fn find_steps_through_matches_and_pages() {
+        let path = std::env::temp_dir().join(format!("moru-find-{}.txt", std::process::id()));
+        let mut text = "x".repeat(moru_reader::PAGE_BYTES * 2);
+        text.replace_range(10..13, "cat");
+        text.replace_range(20..23, "cat");
+        let far = moru_reader::PAGE_BYTES + 5;
+        text.replace_range(far..far + 3, "cat");
+        std::fs::write(&path, &text).unwrap();
+        let mut file = OpenFile::open(NSURL::from_file_path(&path).unwrap()).unwrap();
+        assert_eq!(file.find("cat", true).unwrap(), Some(0));
+        assert_eq!(
+            file.find("cat", true).unwrap(),
+            Some(1),
+            "second match on page 1"
+        );
+        assert_eq!(
+            file.find("cat", true).unwrap(),
+            Some(0),
+            "first match on page 2"
+        );
+        assert_eq!(file.page_number(), 2);
+        assert_eq!(file.find("cat", true).unwrap(), None);
+        assert_eq!(file.find("cat", false).unwrap(), Some(1));
+        assert_eq!(file.page_number(), 1);
+        std::fs::remove_file(&path).unwrap();
     }
 }
