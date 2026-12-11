@@ -27,7 +27,7 @@ struct Views {
     /// 터미널이 들어가는 칸. 숨기면 파일 보기가 보입니다.
     slot: Retained<NSView>,
     /// 터미널을 보이는 동안 숨길 화면. 숨겨야 그 안의 단축키가 Return 등을 가로채지 않습니다.
-    behind: [Retained<NSView>; 2],
+    behind: [Retained<NSView>; 1],
     web: Retained<WKWebView>,
 }
 
@@ -45,7 +45,7 @@ pub(super) struct State {
     session: RefCell<Option<Session>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     /// 터미널을 열기 전 `behind`의 숨김 상태.
-    behind_hidden: Cell<[bool; 2]>,
+    behind_hidden: Cell<[bool; 1]>,
 }
 
 define_class!(
@@ -81,7 +81,7 @@ impl TerminalPane {
         mtm: MainThreadMarker,
         window: Retained<NSWindow>,
         slot: Retained<NSView>,
-        behind: [Retained<NSView>; 2],
+        behind: [Retained<NSView>; 1],
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(State {
             views: OnceCell::new(),
@@ -190,7 +190,7 @@ impl TerminalPane {
         }
         let views = self.views();
         if !self.is_visible() {
-            let hidden = [views.behind[0].isHidden(), views.behind[1].isHidden()];
+            let hidden = [views.behind[0].isHidden()];
             self.ivars().behind_hidden.set(hidden);
             for view in &views.behind {
                 view.setHidden(true);
