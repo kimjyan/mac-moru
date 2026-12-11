@@ -306,6 +306,26 @@ impl ReaderWindow {
         }
     }
 
+    /// Back to the empty window, as at launch. Clearing Quick Look also stops playing media.
+    pub fn closed(&self) {
+        if let Some(view) = &self.preview {
+            unsafe { view.setPreviewItem(None) };
+            view.setHidden(true);
+        }
+        unsafe {
+            self.markdown_view
+                .loadHTMLString_baseURL(ns_string!(""), None)
+        };
+        self.markdown_view.setHidden(true);
+        self.text.setString(ns_string!(""));
+        self.reader.setHidden(true);
+        self.welcome.setHidden(false);
+        self.modes.setEnabled(false);
+        self.window.setRepresentedURL(None);
+        self.window.setTitle(ns_string!("Moru"));
+        self.window.setTitlebarAppearsTransparent(true);
+    }
+
     pub fn opened(&self, file: &OpenFile, name: &NSString) {
         self.window.setRepresentedURL(Some(&file.url));
         self.window.setTitle(name);
