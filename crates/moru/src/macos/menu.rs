@@ -1,12 +1,42 @@
 use super::strings::strings;
 use super::Delegate;
+use block2::DynBlock;
 use objc2::rc::Retained;
-use objc2::{sel, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
-use objc2_foundation::{ns_string, NSString};
+use objc2::runtime::Bool;
+use objc2::{define_class, msg_send, sel, MainThreadOnly};
+use objc2_app_kit::{NSApplication, NSDocument, NSDocumentController, NSMenu, NSMenuItem};
+use objc2_foundation::{ns_string, NSError, NSString, NSURL};
+
+define_class!(
+    // Adds no state; AppKit calls the document controller on the main thread.
+    #[unsafe(super = NSDocumentController)]
+    #[thread_kind = MainThreadOnly]
+    struct RecentFiles;
+
+    impl RecentFiles {
+        /// Moru has no NSDocument class, so a chosen recent file goes to the app's own open path.
+        #[unsafe(method(openDocumentWithContentsOfURL:display:completionHandler:))]
+        fn open_recent(
+            &self,
+            url: &NSURL,
+            _display: Bool,
+            done: &DynBlock<dyn Fn(*mut NSDocument, Bool, *mut NSError)>,
+        ) {
+            let app = NSApplication::sharedApplication(self.mtm());
+            if let (Some(delegate), Some(path)) = (app.delegate(), url.path()) {
+                // The app delegate implements application:openFile: (see Delegate).
+                let _: bool = unsafe { msg_send![&*delegate, application: &*app, openFile: &*path] };
+            }
+            // No NSDocument was made; a nil error tells AppKit not to show an alert.
+            done.call((std::ptr::null_mut(), Bool::NO, std::ptr::null_mut()));
+        }
+    }
+);
 
 pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
     let mtm = delegate.mtm();
+    // The first document controller made becomes the shared one; it must exist before the menu.
+    let _: Retained<RecentFiles> = unsafe { msg_send![RecentFiles::alloc(mtm), init] };
     let bar = NSMenu::new(mtm);
     let submenu = |title: &NSString| -> Retained<NSMenu> {
         let item = NSMenuItem::new(mtm);
@@ -41,6 +71,20 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
             ns_string!("o"),
         );
         open.setTarget(Some(delegate));
+        let recent = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(s.open_recent));
+        // Without a nib, AppKit only fills Open Recent once the menu carries this name.
+        let _: () = msg_send![&recent, _setMenuName: ns_string!("NSRecentDocumentsMenu")];
+        recent.addItemWithTitle_action_keyEquivalent(
+            &NSString::from_str(s.clear_menu),
+            Some(sel!(clearRecentDocuments:)),
+            ns_string!(""),
+        );
+        file.addItemWithTitle_action_keyEquivalent(
+            &NSString::from_str(s.open_recent),
+            None,
+            ns_string!(""),
+        )
+        .setSubmenu(Some(&recent));
         let find = file.addItemWithTitle_action_keyEquivalent(
             &NSString::from_str(s.find_file),
             Some(sel!(findFile:)),

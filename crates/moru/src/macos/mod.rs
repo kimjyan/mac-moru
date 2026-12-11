@@ -32,12 +32,12 @@ use self::window::ReaderWindow;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadOnly};
-use objc2_app_kit::NSWorkspace;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
     NSApplicationDelegate, NSApplicationTerminateReply, NSControlTextEditingDelegate,
     NSModalResponseOK, NSOpenPanel, NSSplitView, NSSplitViewDelegate, NSTextFieldDelegate,
 };
+use objc2_app_kit::{NSDocumentController, NSWorkspace};
 use objc2_foundation::{
     MainThreadMarker, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL,
 };
@@ -336,6 +336,8 @@ impl Delegate {
                     terminal.hide();
                 }
                 ui.opened(&file, &name);
+                NSDocumentController::sharedDocumentController(self.mtm())
+                    .noteNewRecentDocumentURL(&file.url);
                 *self.ivars().file.borrow_mut() = Some(file);
                 ui.window.makeKeyAndOrderFront(None);
                 true
