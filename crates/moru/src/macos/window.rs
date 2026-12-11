@@ -166,6 +166,7 @@ impl ReaderWindow {
             &self.window,
             &self.top,
             &self.modes,
+            &self.panes_view,
             self.settings.clone(),
             self.line_numbers.clone(),
         );
@@ -183,7 +184,6 @@ impl ReaderWindow {
         };
         click.setDelaysPrimaryMouseButtonEvents(false);
         pane.root.addGestureRecognizer(&click);
-        self.panes_view.addArrangedSubview(&pane.root);
         pane.set_wrap(settings::view_flag(settings::WRAP_LINES));
         self.panes.borrow_mut().push(pane.clone());
         if self.panes.borrow().len() > 1 {
