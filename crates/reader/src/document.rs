@@ -41,8 +41,21 @@ impl Document {
     }
 
     /// Offset of the first match starting at or after `from` (`forward`), or of the last match
-    /// starting before `from` (backward). Byte-exact, so case-sensitive.
-    pub fn find(&mut self, needle: &[u8], from: u64, forward: bool) -> io::Result<Option<u64>> {
+    /// starting before `from` (backward). `ignore_case` folds ASCII letters only.
+    pub fn find(
+        &mut self,
+        needle: &[u8],
+        from: u64,
+        forward: bool,
+        ignore_case: bool,
+    ) -> io::Result<Option<u64>> {
+        let matches = |w: &[u8]| {
+            if ignore_case {
+                w.eq_ignore_ascii_case(needle)
+            } else {
+                w == needle
+            }
+        };
         const CHUNK: u64 = 1 << 20;
         let n = needle.len() as u64;
         if n == 0 {
@@ -59,7 +72,7 @@ impl Document {
             let mut start = from;
             while start < len {
                 let data = read(start, (start + CHUNK + n - 1).min(len))?;
-                if let Some(i) = data.windows(needle.len()).position(|w| w == needle) {
+                if let Some(i) = data.windows(needle.len()).position(matches) {
                     return Ok(Some(start + i as u64));
                 }
                 start += CHUNK;
@@ -73,7 +86,7 @@ impl Document {
                 let last = data
                     .windows(needle.len())
                     .enumerate()
-                    .rfind(|&(i, w)| start + (i as u64) < end && w == needle);
+                    .rfind(|&(i, w)| start + (i as u64) < end && matches(w));
                 if let Some((i, _)) = last {
                     return Ok(Some(start + i as u64));
                 }

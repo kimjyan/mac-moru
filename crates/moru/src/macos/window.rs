@@ -322,16 +322,15 @@ impl ReaderWindow {
         unsafe { self.text.performTextFinderAction(Some(&item)) };
     }
 
-    /// Selects the `ordinal`-th (from 0) occurrence of `query` in the text view and flashes it.
-    pub fn select_match(&self, query: &str, ordinal: usize) {
-        let text = self.text.string().to_string();
-        let Some((at, _)) = text.match_indices(query).nth(ordinal) else {
+    /// Selects the match of `query` that starts at file offset `at` and flashes it. A match that
+    /// runs past the page end is selected up to the end of the page.
+    pub fn select_match(&self, file: &OpenFile, at: u64, query: &str) {
+        let Some(start) = file.encoding.and_then(|e| e.units_before(&file.page, at)) else {
             return;
         };
-        let range = NSRange::new(
-            text[..at].encode_utf16().count(),
-            query.encode_utf16().count(),
-        );
+        let total = self.text.string().length();
+        let start = start.min(total);
+        let range = NSRange::new(start, query.encode_utf16().count().min(total - start));
         self.window.makeFirstResponder(Some(&self.text));
         self.text.setSelectedRange(range);
         self.text.scrollRangeToVisible(range);
