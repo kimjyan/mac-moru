@@ -7,6 +7,8 @@ use objc2_uniform_type_identifiers::{
     UTType, UTTypeAudiovisualContent, UTTypeCompositeContent, UTTypeImage, UTTypeRTF,
 };
 use std::io;
+use std::path::Path;
+use std::time::SystemTime;
 
 #[derive(Copy, Clone, Eq, PartialEq)]
 #[repr(isize)]
@@ -23,6 +25,8 @@ pub(super) struct OpenFile {
     pub encoding: Option<Encoding>,
     /// Whole-file source, present only for markdown files that can be rendered.
     pub markdown: Option<String>,
+    /// Size and modification time when read, to notice later changes on disk.
+    stamp: Option<(u64, SystemTime)>,
 }
 
 impl OpenFile {
@@ -30,6 +34,7 @@ impl OpenFile {
         let path = url.to_file_path().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, strings().local_path_required)
         })?;
+        let stamp = stamp(&path);
         let mut document = Document::open(&path)?;
         let page = document.read_page(0)?;
         let encoding = Encoding::detect(&page);
@@ -42,7 +47,14 @@ impl OpenFile {
             page,
             encoding,
             markdown,
+            stamp,
         })
+    }
+
+    /// True when the file on disk differs from what was read; a vanished file counts as unchanged.
+    pub fn changed_on_disk(&self) -> bool {
+        let now = self.url.to_file_path().as_deref().and_then(stamp);
+        now.is_some() && now != self.stamp
     }
 
     pub fn initial_mode(&self, markdown_preview: bool) -> Mode {
@@ -88,6 +100,11 @@ impl OpenFile {
     }
 }
 
+fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
 /// Index of the first dropped item that is not a folder; Moru opens one file per window.
 pub(super) fn first_openable(is_folder: &[bool]) -> Option<usize> {
     is_folder.iter().position(|folder| !folder)
@@ -122,8 +139,9 @@ fn prefers_preview(file_type: &UTType) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_openable, is_markdown};
+    use super::{first_openable, is_markdown, OpenFile};
     use objc2_foundation::{NSString, NSURL};
+    use std::io::Write;
 
     fn url(path: &str) -> objc2::rc::Retained<NSURL> {
         NSURL::fileURLWithPath(&NSString::from_str(path))
@@ -142,5 +160,25 @@ mod tests {
         assert_eq!(first_openable(&[true, false, false]), Some(1));
         assert_eq!(first_openable(&[true]), None);
         assert_eq!(first_openable(&[]), None);
+    }
+
+    #[test]
+    fn notices_a_file_that_grew() {
+        let path = std::env::temp_dir().join(format!("moru-reload-{}.txt", std::process::id()));
+        std::fs::write(&path, "one\n").unwrap();
+        let file = OpenFile::open(NSURL::from_file_path(&path).unwrap()).unwrap();
+        assert!(!file.changed_on_disk());
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"two\n")
+            .unwrap();
+        assert!(file.changed_on_disk());
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            !file.changed_on_disk(),
+            "a vanished file keeps what is on screen"
+        );
     }
 }
