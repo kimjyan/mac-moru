@@ -391,8 +391,14 @@ impl Delegate {
                     terminal.hide();
                 }
                 ui.opened(&file, &name);
-                NSDocumentController::sharedDocumentController(self.mtm())
-                    .noteNewRecentDocumentURL(&file.url);
+                if file
+                    .url
+                    .to_file_path()
+                    .is_some_and(|p| file::belongs_in_recents(&p))
+                {
+                    NSDocumentController::sharedDocumentController(self.mtm())
+                        .noteNewRecentDocumentURL(&file.url);
+                }
                 *self.ivars().file.borrow_mut() = Some(file);
                 ui.window.makeKeyAndOrderFront(None);
                 true
@@ -539,6 +545,10 @@ fn dropped_file(info: &ProtocolObject<dyn NSDraggingInfo>) -> Option<Retained<NS
         .filter_map(|item| item.downcast::<NSURL>().ok())
         .filter(|url| url.isFileURL())
         .collect();
-    let folders: Vec<bool> = urls.iter().map(|url| url.hasDirectoryPath()).collect();
+    // Asks the disk, so a symlinked folder without a trailing slash still counts as a folder.
+    let folders: Vec<bool> = urls
+        .iter()
+        .map(|url| url.to_file_path().is_none_or(|path| path.is_dir()))
+        .collect();
     file::first_openable(&folders).map(|i| urls[i].clone())
 }
