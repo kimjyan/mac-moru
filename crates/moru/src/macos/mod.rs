@@ -31,15 +31,18 @@ use self::terminal_pane::TerminalPane;
 use self::window::ReaderWindow;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{define_class, msg_send, DefinedClass, MainThreadOnly};
+use objc2::{define_class, msg_send, ClassType, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
     NSApplicationDelegate, NSApplicationTerminateReply, NSControlTextEditingDelegate,
     NSModalResponseOK, NSOpenPanel, NSSplitView, NSSplitViewDelegate, NSTextFieldDelegate,
 };
-use objc2_app_kit::{NSDocumentController, NSWorkspace};
+use objc2_app_kit::{
+    NSDocumentController, NSDragOperation, NSDraggingInfo, NSWindowDelegate, NSWorkspace,
+};
 use objc2_foundation::{
-    MainThreadMarker, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL,
+    MainThreadMarker, NSArray, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString,
+    NSURL,
 };
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKWebView,
@@ -136,6 +139,25 @@ define_class!(
         #[unsafe(method(splitView:shouldHideDividerAtIndex:))]
         fn hides_divider(&self, split: &NSSplitView, _: NSInteger) -> bool {
             split.arrangedSubviews().firstObject().is_some_and(|view| view.isHidden())
+        }
+    }
+
+    unsafe impl NSWindowDelegate for Delegate {}
+
+    // NSWindow hands dragging-destination messages to its delegate when no view takes them.
+    impl Delegate {
+        #[unsafe(method(draggingEntered:))]
+        fn drag_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if dropped_file(info).is_some() {
+                NSDragOperation::Copy
+            } else {
+                NSDragOperation::None
+            }
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn drop_file(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            dropped_file(info).is_some_and(|url| self.open(url))
         }
     }
 
@@ -403,4 +425,20 @@ pub(super) fn run() -> ExitCode {
         app.run();
     });
     ExitCode::SUCCESS
+}
+
+/// The first non-folder file URL on a drag's pasteboard.
+fn dropped_file(info: &ProtocolObject<dyn NSDraggingInfo>) -> Option<Retained<NSURL>> {
+    // NSURL is a pasteboard-readable class; no reading options are needed for file URLs.
+    let items = unsafe {
+        info.draggingPasteboard()
+            .readObjectsForClasses_options(&NSArray::from_slice(&[NSURL::class()]), None)
+    }?;
+    let urls: Vec<Retained<NSURL>> = items
+        .iter()
+        .filter_map(|item| item.downcast::<NSURL>().ok())
+        .filter(|url| url.isFileURL())
+        .collect();
+    let folders: Vec<bool> = urls.iter().map(|url| url.hasDirectoryPath()).collect();
+    file::first_openable(&folders).map(|i| urls[i].clone())
 }
