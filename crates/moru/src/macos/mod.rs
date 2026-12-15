@@ -525,13 +525,7 @@ define_class!(
             let current = pane.file.borrow();
             let Some(file) = current.as_ref() else { return };
             let Some(at) = pane.selected_byte(file) else { return };
-            let start = (at - file.page.offset()) as usize;
-            // Bytes past the page end are not read; the wider types then go unlisted.
-            let lines = moru_reader::interpret_bytes(&file.page.bytes()[start..])
-                .into_iter()
-                .map(|(label, value)| format!("{label}: {value}"))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let Some(lines) = file.interpret_at(at) else { return };
             drop(current);
             self.alert(&(strings().bytes_at)(at), &lines);
         }
@@ -807,10 +801,8 @@ impl Delegate {
 
     fn go_to_offset(&self, pane: &Pane) {
         let s = strings();
-        let Some(offset) = self
-            .ask(s.go_to_offset, s.go_to_offset_info)
-            .and_then(|a| moru_reader::parse_offset(&a))
-        else {
+        let answer = self.ask(s.go_to_offset, s.go_to_offset_info);
+        let Some(offset) = answer.and_then(|a| moru_reader::parse_offset(&a)) else {
             return;
         };
         let mut current = pane.file.borrow_mut();
@@ -844,15 +836,8 @@ impl Delegate {
         let ui = self.pane();
         let mut current = ui.file.borrow_mut();
         let Some(file) = current.as_mut() else { return };
-        // In the hex view, `FF D8 FF` looks for those bytes; anything else is text.
-        let bytes = moru_reader::parse_hex_bytes(&query).filter(|_| ui.mode() == Mode::Hex);
-        // The find bar ignores case by default, so ⌘G does too.
-        let found = match &bytes {
-            Some(needle) => file.find_bytes(&query, needle, forward, false),
-            None => file.find(&query, forward, true),
-        };
-        match found {
-            Ok(Some(at)) => {
+        match file.find_in_view(&query, forward, ui.mode() == Mode::Hex) {
+            Ok(Some((at, len))) => {
                 self.hide_terminal();
                 let mode = match ui.mode() {
                     Mode::Preview => Mode::Text,
@@ -861,13 +846,7 @@ impl Delegate {
                 ui.display(file, mode);
                 match ui.mode() {
                     Mode::Text => ui.select_match(file, at, &query),
-                    Mode::Hex => {
-                        let len = match &bytes {
-                            Some(needle) => needle.len(),
-                            None => file.encoding.unwrap_or(Encoding::Utf8).encode(&query).len(),
-                        };
-                        ui.select_bytes(file, at, len);
-                    }
+                    Mode::Hex => ui.select_bytes(file, at, len),
                     Mode::Preview => {}
                 }
             }

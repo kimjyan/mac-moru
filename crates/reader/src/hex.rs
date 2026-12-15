@@ -29,7 +29,8 @@ pub fn format_hex(bytes: &[u8], offset: u64) -> String {
     out
 }
 
-/// Digits in the offset column of the page at `page_offset`; every row of a page has as many.
+/// Digits in the offset column of the page at `page_offset`. A page never straddles a change
+/// of width, as pages start at multiples of their size.
 fn offset_width(page_offset: u64) -> usize {
     format!("{page_offset:08X}").len()
 }
@@ -40,8 +41,8 @@ fn row_len(page_offset: u64) -> usize {
     offset_width(page_offset) + 2 + 49 + 1 + 16 + 1
 }
 
-/// Where the hex digits of byte `index` of a page start in `format_hex`'s text for that page.
-pub fn hex_char(page_offset: u64, index: usize) -> usize {
+/// Where the hex digits of byte `index` of a page start.
+fn hex_char(page_offset: u64, index: usize) -> usize {
     let col = index % 16;
     (index / 16) * row_len(page_offset)
         + offset_width(page_offset)
@@ -50,12 +51,30 @@ pub fn hex_char(page_offset: u64, index: usize) -> usize {
         + usize::from(col >= 8)
 }
 
-/// The byte of the page shown at character `at` of `format_hex`'s text: its hex digits, its
-/// ASCII character, or the first byte of the row for the offset column.
-pub fn hex_byte(page_offset: u64, at: usize) -> usize {
-    let width = offset_width(page_offset);
-    let row = at / row_len(page_offset);
-    let x = (at % row_len(page_offset)).saturating_sub(width + 2);
+/// Where the hex digits of bytes `at..at + len` start in `format_hex`'s text for the page at
+/// `page_offset` holding `shown` bytes, and how many characters they span; `None` off the page.
+pub fn hex_selection(
+    page_offset: u64,
+    shown: usize,
+    at: u64,
+    len: usize,
+) -> Option<(usize, usize)> {
+    let first = usize::try_from(at.checked_sub(page_offset)?)
+        .ok()
+        .filter(|&i| i < shown)?;
+    let last = (first + len.max(1) - 1).min(shown - 1);
+    let start = hex_char(page_offset, first);
+    Some((start, hex_char(page_offset, last) + 2 - start))
+}
+
+/// The file offset of the byte shown at character `at` of `format_hex`'s text: its hex digits,
+/// its ASCII character, or the row's first byte for the offset column.
+pub fn hex_byte_at(page_offset: u64, shown: usize, at: usize) -> Option<u64> {
+    if shown == 0 {
+        return None;
+    }
+    let len = row_len(page_offset);
+    let x = (at % len).saturating_sub(offset_width(page_offset) + 2);
     let col = if x >= 50 {
         x - 50
     } else if x >= 25 {
@@ -63,7 +82,8 @@ pub fn hex_byte(page_offset: u64, at: usize) -> usize {
     } else {
         x / 3
     };
-    row * 16 + col.min(15)
+    let index = ((at / len) * 16 + col.min(15)).min(shown - 1);
+    Some(page_offset + index as u64)
 }
 
 /// Bytes written as hex digits, such as `FF D8 FF` or `0x89504E47`; `None` for anything else.
@@ -92,9 +112,9 @@ pub fn interpret_bytes(bytes: &[u8]) -> Vec<(&'static str, String)> {
         bytes.get(..N)?.try_into().ok()
     }
     let mut out = Vec::new();
-    if let Some(b) = take::<1>(bytes) {
-        out.push(("u8", b[0].to_string()));
-        out.push(("i8", (b[0] as i8).to_string()));
+    if let Some([b]) = take::<1>(bytes) {
+        out.push(("u8", b.to_string()));
+        out.push(("i8", (b as i8).to_string()));
     }
     if let Some(b) = take::<2>(bytes) {
         out.push(("u16 LE", u16::from_le_bytes(b).to_string()));

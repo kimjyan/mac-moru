@@ -5,5 +5,7 @@ mod hex;
 mod text;
 
 pub use document::{Document, Page, PAGE_BYTES};
-pub use hex::{format_hex, hex_byte, hex_char, interpret_bytes, parse_hex_bytes, parse_offset};
+pub use hex::{
+    format_hex, hex_byte_at, hex_selection, interpret_bytes, parse_hex_bytes, parse_offset,
+};
 pub use text::Encoding;
