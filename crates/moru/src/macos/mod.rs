@@ -107,7 +107,12 @@ define_class!(
             if action == Some(sel!(goToLine:)) {
                 let pane = self.pane();
                 let current = pane.file.borrow();
-                return Bool::new(current.as_ref().is_some_and(|f| f.encoding.is_some()));
+                let hex = pane.mode() == Mode::Hex;
+                return Bool::new(current.as_ref().is_some_and(|f| hex || f.encoding.is_some()));
+            }
+            if action == Some(sel!(showBytes:)) {
+                let pane = self.pane();
+                return Bool::new(pane.mode() == Mode::Hex && pane.file.borrow().is_some());
             }
             if action == Some(sel!(splitPane:)) {
                 return Bool::new(!self.ui().is_split());
@@ -485,11 +490,19 @@ define_class!(
         #[unsafe(method(goToLine:))]
         fn go_to_line(&self, _: Option<&AnyObject>) {
             let pane = self.pane();
+            if pane.mode() == Mode::Hex {
+                self.go_to_offset(&pane);
+                return;
+            }
             let first = match pane.file.borrow().as_ref() {
                 Some(file) if file.encoding.is_some() => file.first_line,
                 _ => return,
             };
-            let Some(line) = self.ask_line(first) else { return };
+            let s = strings();
+            let answer = self.ask(s.go_to_line.trim_end_matches('…'), &(s.go_to_line_info)(first));
+            let Some(line) = answer.and_then(|a| a.parse().ok()).filter(|&n: &u64| n > 0) else {
+                return;
+            };
             let mut current = pane.file.borrow_mut();
             let Some(file) = current.as_mut() else { return };
             match file.go_to_line(line) {
@@ -504,6 +517,23 @@ define_class!(
                     self.alert(strings().cannot_open_page, &error_text(&error));
                 }
             }
+        }
+
+        #[unsafe(method(showBytes:))]
+        fn show_bytes(&self, _: Option<&AnyObject>) {
+            let pane = self.pane();
+            let current = pane.file.borrow();
+            let Some(file) = current.as_ref() else { return };
+            let Some(at) = pane.selected_byte(file) else { return };
+            let start = (at - file.page.offset()) as usize;
+            // Bytes past the page end are not read; the wider types then go unlisted.
+            let lines = moru_reader::interpret_bytes(&file.page.bytes()[start..])
+                .into_iter()
+                .map(|(label, value)| format!("{label}: {value}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            drop(current);
+            self.alert(&(strings().bytes_at)(at), &lines);
         }
 
         #[unsafe(method(showFind:))]
@@ -756,14 +786,15 @@ impl Delegate {
 
     /// Moves to the next or previous match of the find bar's text anywhere in the file.
     /// Asks for a 1-based line number; `None` when cancelled or not a number.
-    fn ask_line(&self, first: u64) -> Option<u64> {
+    /// Asks for one line of text; `None` when cancelled.
+    fn ask(&self, title: &str, info: &str) -> Option<String> {
         let s = strings();
         let field =
             objc2_app_kit::NSTextField::textFieldWithString(&NSString::from_str(""), self.mtm());
         field.setFrameSize(objc2_foundation::NSSize::new(200.0, 24.0));
         let alert = NSAlert::new(self.mtm());
-        alert.setMessageText(&NSString::from_str(s.go_to_line.trim_end_matches('…')));
-        alert.setInformativeText(&NSString::from_str(&(s.go_to_line_info)(first)));
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(info));
         alert.addButtonWithTitle(&NSString::from_str(s.ok));
         alert.addButtonWithTitle(&NSString::from_str(s.cancel));
         alert.setAccessoryView(Some(&field));
@@ -771,13 +802,30 @@ impl Delegate {
         if alert.runModal() != NSAlertFirstButtonReturn {
             return None;
         }
-        field
-            .stringValue()
-            .to_string()
-            .trim()
-            .parse()
-            .ok()
-            .filter(|&n| n > 0)
+        Some(field.stringValue().to_string().trim().to_owned())
+    }
+
+    fn go_to_offset(&self, pane: &Pane) {
+        let s = strings();
+        let Some(offset) = self
+            .ask(s.go_to_offset, s.go_to_offset_info)
+            .and_then(|a| moru_reader::parse_offset(&a))
+        else {
+            return;
+        };
+        let mut current = pane.file.borrow_mut();
+        let Some(file) = current.as_mut() else { return };
+        match file.go_to_offset(offset) {
+            Ok(true) => {
+                pane.display(file, Mode::Hex);
+                pane.select_bytes(file, offset, 1);
+            }
+            Ok(false) => NSBeep(),
+            Err(error) => {
+                drop(current);
+                self.alert(s.cannot_open_page, &error_text(&error));
+            }
+        }
     }
 
     fn find_step(&self, forward: bool) {
@@ -796,8 +844,14 @@ impl Delegate {
         let ui = self.pane();
         let mut current = ui.file.borrow_mut();
         let Some(file) = current.as_mut() else { return };
+        // In the hex view, `FF D8 FF` looks for those bytes; anything else is text.
+        let bytes = moru_reader::parse_hex_bytes(&query).filter(|_| ui.mode() == Mode::Hex);
         // The find bar ignores case by default, so ⌘G does too.
-        match file.find(&query, forward, true) {
+        let found = match &bytes {
+            Some(needle) => file.find_bytes(&query, needle, forward, false),
+            None => file.find(&query, forward, true),
+        };
+        match found {
             Ok(Some(at)) => {
                 self.hide_terminal();
                 let mode = match ui.mode() {
@@ -805,8 +859,16 @@ impl Delegate {
                     mode => mode,
                 };
                 ui.display(file, mode);
-                if ui.mode() == Mode::Text {
-                    ui.select_match(file, at, &query);
+                match ui.mode() {
+                    Mode::Text => ui.select_match(file, at, &query),
+                    Mode::Hex => {
+                        let len = match &bytes {
+                            Some(needle) => needle.len(),
+                            None => file.encoding.unwrap_or(Encoding::Utf8).encode(&query).len(),
+                        };
+                        ui.select_bytes(file, at, len);
+                    }
+                    Mode::Preview => {}
                 }
             }
             Ok(None) => NSBeep(),

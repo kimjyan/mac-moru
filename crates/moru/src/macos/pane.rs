@@ -10,7 +10,7 @@ use super::window::{
 };
 use super::Delegate;
 use block2::RcBlock;
-use moru_reader::format_hex;
+use moru_reader::{format_hex, hex_byte, hex_char};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{sel, AllocAnyThread, MainThreadOnly, Message};
@@ -368,6 +368,32 @@ impl Pane {
             start,
             query.encode_utf16().count().min(total - start),
         ));
+    }
+
+    /// Selects bytes `at..at + len` of the file in the hex view, up to the end of the page.
+    pub fn select_bytes(&self, file: &OpenFile, at: u64, len: usize) {
+        let page = file.page.offset();
+        let shown = file.page.bytes().len();
+        let Some(first) = at
+            .checked_sub(page)
+            .map(|i| i as usize)
+            .filter(|&i| i < shown)
+        else {
+            return;
+        };
+        let last = (first + len.max(1) - 1).min(shown - 1);
+        let start = hex_char(page, first);
+        self.flash(NSRange::new(start, hex_char(page, last) + 2 - start));
+    }
+
+    /// The file offset of the byte under the start of the hex view's selection.
+    pub fn selected_byte(&self, file: &OpenFile) -> Option<u64> {
+        if self.mode() != Mode::Hex || file.page.bytes().is_empty() {
+            return None;
+        }
+        let at = self.text.selectedRange().location;
+        let index = hex_byte(file.page.offset(), at).min(file.page.bytes().len() - 1);
+        Some(file.page.offset() + index as u64)
     }
 
     fn flash(&self, range: NSRange) {

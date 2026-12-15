@@ -106,6 +106,15 @@ impl OpenFile {
         }
     }
 
+    /// Moves to the page holding byte `offset`; `false` past the end of the file.
+    pub fn go_to_offset(&mut self, offset: u64) -> io::Result<bool> {
+        if offset >= self.byte_len() {
+            return Ok(false);
+        }
+        self.go_to(offset / PAGE_BYTES as u64 + 1)?;
+        Ok(true)
+    }
+
     /// Moves to the page holding the start of 1-based `line` and returns that byte offset.
     pub fn go_to_line(&mut self, line: u64) -> io::Result<Option<u64>> {
         let (newline, align) = self.newline();
@@ -200,20 +209,31 @@ impl OpenFile {
         forward: bool,
         ignore_case: bool,
     ) -> io::Result<Option<u64>> {
-        let search = (query.to_owned(), ignore_case);
+        let needle = self.encoding.unwrap_or(Encoding::Utf8).encode(query);
+        self.find_bytes(query, &needle, forward, ignore_case)
+    }
+
+    /// `find` for raw bytes; `key` tells one search from the next.
+    pub fn find_bytes(
+        &mut self,
+        key: &str,
+        needle: &[u8],
+        forward: bool,
+        ignore_case: bool,
+    ) -> io::Result<Option<u64>> {
+        let search = (key.to_owned(), ignore_case);
         let page = self.page.offset()..self.page.offset() + self.page.bytes().len() as u64;
         if search != self.last_search || !self.last_match.is_some_and(|at| page.contains(&at)) {
             self.last_match = None;
         }
         self.last_search = search;
-        let needle = self.encoding.unwrap_or(Encoding::Utf8).encode(query);
         let from = match (self.last_match, forward) {
             (Some(at), true) => at + 1,
             (Some(at), false) => at,
             (None, true) => page.start,
             (None, false) => page.end,
         };
-        let Some(at) = self.document.find(&needle, from, forward, ignore_case)? else {
+        let Some(at) = self.document.find(needle, from, forward, ignore_case)? else {
             return Ok(None);
         };
         self.go_to(at / PAGE_BYTES as u64 + 1)?;
@@ -417,6 +437,27 @@ mod tests {
         assert_eq!(file.go_to_line(3).unwrap(), Some(4));
         assert_eq!((file.page_number(), file.first_line), (1, 1));
         assert_eq!(file.go_to_line(10 * half).unwrap(), None);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn goes_to_an_offset_and_finds_raw_bytes() {
+        let path = std::env::temp_dir().join(format!("moru-bytes-{}.bin", std::process::id()));
+        let mut bytes = vec![0u8; 3 * moru_reader::PAGE_BYTES];
+        let at = 2 * moru_reader::PAGE_BYTES + 5;
+        bytes[at..at + 3].copy_from_slice(&[0xff, 0xd8, 0xff]);
+        std::fs::write(&path, &bytes).unwrap();
+        let mut file = OpenFile::open(NSURL::from_file_path(&path).unwrap()).unwrap();
+        assert!(file
+            .go_to_offset(moru_reader::PAGE_BYTES as u64 + 1)
+            .unwrap());
+        assert_eq!(file.page_number(), 2);
+        assert!(!file.go_to_offset(bytes.len() as u64).unwrap());
+        let found = file
+            .find_bytes("FF D8 FF", &[0xff, 0xd8, 0xff], true, false)
+            .unwrap();
+        assert_eq!(found, Some(at as u64));
+        assert_eq!(file.page_number(), 3);
         std::fs::remove_file(&path).unwrap();
     }
 }
