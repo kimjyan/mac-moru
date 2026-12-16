@@ -3,6 +3,7 @@
 이 레포에서 Claude Code가 따르는 규칙입니다. 사람이 작업할 때도 같은 규칙을 따릅니다.
 
 @.claude/memory/WORKFLOW.md
+@.claude/memory/GIT_STRATEGY.md
 @.claude/memory/ENGINEERING.md
 @.claude/memory/TESTING.md
 

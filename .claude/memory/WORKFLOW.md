@@ -1,6 +1,7 @@
 # Workflow Rules
 
 ## 브랜치
+- 브랜치 구조, 머지 방식, 배포·핫픽스는 GIT_STRATEGY.md를 따릅니다.
 - 새 브랜치는 **항상 최신 `origin/main`에서** 땁니다. 작업 전에 `git fetch`를 먼저 합니다.
 - 한 브랜치에는 기능 하나만 넣습니다. 이름은 `feature/…`, `fix/…`, `docs/…`.
 - **PR 위에 PR을 쌓지 않습니다.** 앞 PR에 의존하는 작업은 앞 PR이 머지된 뒤 최신 main에서 시작합니다.
