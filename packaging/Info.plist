@@ -16,10 +16,10 @@
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSDesktopFolderUsageDescription</key><string>파일 찾기에서 데스크탑 폴더의 파일도 검색하고 열 수 있게 합니다.</string>
-    <key>NSDocumentsFolderUsageDescription</key><string>파일 찾기에서 문서 폴더의 파일도 검색하고 열 수 있게 합니다.</string>
-    <key>NSDownloadsFolderUsageDescription</key><string>파일 찾기에서 다운로드 폴더의 파일도 검색하고 열 수 있게 합니다.</string>
-    <key>NSFileProviderDomainUsageDescription</key><string>파일 찾기에서 iCloud Drive의 파일도 검색하고 열 수 있게 합니다.</string>
+    <key>NSDesktopFolderUsageDescription</key><string>데스크탑 폴더에서 파일을 찾고 선택한 파일을 여는 데 사용합니다.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>문서 폴더에서 파일을 찾고 선택한 파일을 여는 데 사용합니다.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>다운로드 폴더에서 파일을 찾고 선택한 파일을 여는 데 사용합니다.</string>
+    <key>NSFileProviderDomainUsageDescription</key><string>클라우드 저장 공간에서 파일을 찾고 선택한 파일을 여는 데 사용합니다.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-10T00:00:00Z",
+  "generatedAt": "2026-12-16T00:00:00Z",
   "title": "Design System: Moru",
   "extensions": {
     "colorMeta": {
@@ -218,7 +218,7 @@
     "typographyMeta": {
       "prompt": {
         "displayName": "Prompt",
-        "purpose": "The empty window's single line."
+        "purpose": "Read-only drop instruction on the welcome screen."
       },
       "status": {
         "displayName": "Status",
@@ -226,7 +226,7 @@
       },
       "figures": {
         "displayName": "Figures",
-        "purpose": "Size, page input and page total; tabular digits."
+        "purpose": "Size, page input and page total use tabular digits."
       },
       "hex": {
         "displayName": "Hex",
@@ -238,7 +238,7 @@
       },
       "reading-heading": {
         "displayName": "Reading Heading",
-        "purpose": "Markdown h1; h2/h3 share the 1.25 line height."
+        "purpose": "Markdown h1 uses 1.25 line height. Smaller headings use 1.3."
       },
       "reading-code": {
         "displayName": "Reading Code",
@@ -249,13 +249,13 @@
     "motion": [
       {
         "name": "reveal",
-        "value": "160ms ease-out opacity 0→1",
-        "purpose": "File content fades up from behind the paper on open; bars stay still. Instant under Reduce Motion."
+        "value": "160ms opacity 0→1",
+        "purpose": "Reveal the document on open. Keep the toolbar still. Skip under Reduce Motion."
       },
       {
         "name": "switch",
-        "value": "120ms opacity cross-fade",
-        "purpose": "View switch between preview, text and hex. Instant under Reduce Motion."
+        "value": "120ms opacity 0→1",
+        "purpose": "Hide the previous view immediately and fade in the next one. Skip under Reduce Motion."
       }
     ],
     "breakpoints": [
@@ -265,7 +265,7 @@
       },
       {
         "name": "default-window",
-        "value": "860x560"
+        "value": "920x620"
       }
     ]
   },
@@ -274,39 +274,39 @@
       "name": "View Switcher",
       "kind": "nav",
       "refersTo": "segment-selected",
-      "description": "Native segmented control; only the selected segment is indigo.",
-      "html": "<div class=\"ds-seg\" role=\"tablist\"><button class=\"ds-seg-item is-on\" aria-selected=\"true\">미리보기</button><button class=\"ds-seg-item\">텍스트</button><button class=\"ds-seg-item\">16진수</button></div>",
-      "css": ".ds-seg{display:inline-flex;background:rgba(0,0,0,.06);border-radius:7px;padding:2px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:13px}.ds-seg-item{border:0;background:none;color:#1C1B1A;padding:3px 12px;border-radius:5px;cursor:default}.ds-seg-item:hover{background:rgba(0,0,0,.05)}.ds-seg-item:focus-visible{outline:2px solid #2F4B7C;outline-offset:1px}.ds-seg-item.is-on{background:#2F4B7C;color:#fff}"
+      "description": "The focused pane controls the selected segment. A symbol, label and keyboard shortcut identify each view.",
+      "html": "<div class=\"ds-seg\" role=\"group\" aria-label=\"보기 방식\"><button class=\"ds-seg-item is-on\" aria-pressed=\"true\" title=\"미리보기 (⌘1)\"><svg aria-hidden=\"true\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"><path d=\"M1 12Q12 -3 23 12Q12 27 1 12Z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/></svg>미리보기</button><button class=\"ds-seg-item\" aria-pressed=\"false\" title=\"텍스트 (⌘2)\"><svg aria-hidden=\"true\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"><path d=\"M3 5H21M3 10H15M3 15H21M3 20H14\"/></svg>텍스트</button><button class=\"ds-seg-item\" aria-pressed=\"false\" title=\"16진수 (⌘3)\"><svg aria-hidden=\"true\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"><path d=\"M10 3L6 21M18 3L14 21M4 9H22M2 15H20\"/></svg>16진수</button></div>",
+      "css": ".ds-seg{display:inline-flex;background:rgba(0,0,0,.06);border-radius:7px;padding:2px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:13px}.ds-seg-item{display:inline-flex;align-items:center;gap:6px;font:inherit;border:0;background:none;color:#1C1B1A;padding:3px 12px;border-radius:5px;cursor:default}.ds-seg-item:hover{background:rgba(0,0,0,.05)}.ds-seg-item:focus-visible{outline:2px solid #2F4B7C;outline-offset:1px}.ds-seg-item.is-on{background:#2F4B7C;color:#fff}"
     },
     {
       "name": "Toolbar Icon Button",
       "kind": "button",
       "refersTo": "toolbar-icon",
-      "description": "Borderless SF Symbol button tinted secondary label; never accent or indigo.",
-      "html": "<button class=\"ds-icon-btn\" title=\"파일 열기…\" aria-label=\"파일 열기…\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z\"/></svg></button>",
-      "css": ".ds-icon-btn{border:0;background:none;color:rgba(60,60,67,.6);padding:4px;border-radius:5px;line-height:0}.ds-icon-btn:hover{color:rgba(60,60,67,.85)}.ds-icon-btn:active{color:#1C1B1A}.ds-icon-btn:focus-visible{outline:2px solid rgba(60,60,67,.5);outline-offset:1px}"
+      "description": "Borderless SF Symbol button with the system label tint, a localized accessibility label and a shortcut in its tooltip.",
+      "html": "<button class=\"ds-icon-btn\" title=\"파일 열기… (⌘O)\" aria-label=\"파일 열기…\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z\"/></svg></button>",
+      "css": ".ds-icon-btn{border:0;background:none;color:#1C1B1A;padding:4px;border-radius:5px;line-height:0}.ds-icon-btn:hover{color:rgba(60,60,67,.85)}.ds-icon-btn:active{color:#1C1B1A}.ds-icon-btn:focus-visible{outline:2px solid rgba(60,60,67,.5);outline-offset:1px}"
     },
     {
       "name": "Footer Status Row",
       "kind": "custom",
       "refersTo": "footer-status-row",
-      "description": "32px transparent row with one hairline on top; indigo dot plus kind on the left, size in tabular figures on the right.",
+      "description": "A 36 pt row shows kind or encoding on the left and tabular file size on the right. Multipage text and hex add a pager.",
       "html": "<div class=\"ds-footer\"><span class=\"ds-footer-kind\"><span class=\"ds-dot\"></span>UTF-8</span><span class=\"ds-footer-size\">25,893바이트</span></div>",
-      "css": ".ds-footer{display:flex;justify-content:space-between;align-items:center;height:32px;padding:0 16px;background:#F7F6F2;border-top:1px solid rgba(0,0,0,.1);font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:12px;color:rgba(60,60,67,.6)}.ds-footer-kind{display:inline-flex;align-items:center;gap:7px}.ds-dot{width:6px;height:6px;border-radius:50%;background:#2F4B7C}.ds-footer-size{font-variant-numeric:tabular-nums}"
+      "css": ".ds-footer{display:flex;justify-content:space-between;align-items:center;height:36px;padding:0 16px;background:#F7F6F2;border-top:1px solid rgba(0,0,0,.1);font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:12px;color:rgba(60,60,67,.6)}.ds-footer-kind{display:inline-flex;align-items:center;gap:7px}.ds-dot{width:6px;height:6px;border-radius:50%;background:#2F4B7C}.ds-footer-size{font-variant-numeric:tabular-nums}"
     },
     {
       "name": "Empty Window",
       "kind": "custom",
       "refersTo": "empty-mark",
-      "description": "One lattice mark and one line, centred; nothing else.",
-      "html": "<div class=\"ds-empty\"><svg width=\"54\" height=\"54\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"/><path d=\"M12 3v18M3 12h18\"/></svg><p>읽을 파일을 선택하세요</p></div>",
-      "css": ".ds-empty{display:flex;flex-direction:column;align-items:center;gap:14px;padding:48px;background:#F7F6F2;color:#5E5248}.ds-empty p{margin:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:15px;color:rgba(60,60,67,.6)}"
+      "description": "Show the packaged icon, name and read-only prompt. Pair Open with Open Recent and place Find File and SSH Connections below.",
+      "html": "<div class=\"ds-empty\"><span aria-hidden=\"true\"></span><strong>Moru</strong><p>파일을 이곳에 놓으면 읽기 전용으로 열립니다</p><div><button>파일 열기…</button><button aria-label=\"최근 항목 열기\"><svg aria-hidden=\"true\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.8\"><path d=\"M3 4V10H9M3 10A9 9 0 1 1 5 18M12 7V12L15 15\"/></svg></button></div><div><button>파일 찾기…</button><button>SSH 접속…</button></div></div>",
+      "css": ".ds-empty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:32px;background:#F7F6F2;color:#1C1B1A;font:13px -apple-system,BlinkMacSystemFont,sans-serif}.ds-empty span{width:84px;height:84px;border-radius:22%;margin:10px;background:url('../design/frosted-glass/fold/foreground.png') center/cover,url('../design/frosted-glass/fold/background.png') center/cover #222832}.ds-empty strong{font-size:30px}.ds-empty p{margin:0 0 16px;color:#5E5248}.ds-empty div{display:flex;gap:8px}.ds-empty button{display:grid;place-items:center;border:0;border-radius:16px;font:inherit;color:inherit;background:transparent;height:29px;padding:0 14px}.ds-empty p+div button{background:#E7E6E2}.ds-empty p+div button:first-child{background:#2F4B7C;color:white;width:158px}"
     },
     {
       "name": "Markdown Code Block",
       "kind": "card",
       "refersTo": "reading-code-block",
-      "description": "Well-filled code with 6px radius on the paper page.",
+      "description": "Inset code on a warm grey background with a 6 px corner radius and independent horizontal scrolling.",
       "html": "<pre class=\"ds-pre\"><code>make app\nopen dist/Moru.app</code></pre>",
       "css": ".ds-pre{margin:0;background:#EEEDE8;border-radius:6px;padding:12px 16px;font:13px ui-monospace,Menlo,monospace;color:#1C1B1A;overflow:auto}"
     },
@@ -314,57 +314,56 @@
       "name": "Markdown Link",
       "kind": "custom",
       "refersTo": "indigo",
-      "description": "Links inside a rendered document take indigo; chrome never does.",
+      "description": "Underlined indigo links with a visible keyboard focus ring.",
       "html": "<p class=\"ds-read\">자세한 내용은 <a href=\"#\" class=\"ds-link\">README</a>를 보세요.</p>",
       "css": ".ds-read{font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:15px;line-height:1.65;color:#1C1B1A;background:#F7F6F2;padding:8px 0}.ds-link{color:#2F4B7C;text-underline-offset:.2em}.ds-link:hover{text-decoration-thickness:2px}.ds-link:focus-visible{outline:2px solid #2F4B7C;outline-offset:2px;border-radius:2px}"
     }
   ],
   "narrative": {
     "northStar": "창호지 (Paper Window)",
-    "overview": "Moru shows a file the way light shows through 창호지, the paper of a Korean lattice window. The file fills the whole window edge to edge and scrolls under the title bar; the chrome is a thin paper layer over it, not a stack of opaque grey bars around a boxed content area. The window ground is one warm paper tone in light mode and lacquer in dark mode, and the reading surfaces use that same ground, so chrome and content read as one sheet.\n\nEverything else is native AppKit: the system title bar with the file's proxy icon, a native segmented control, SF Symbols, system label colours, system fonts. The voice is quiet and exact. One colour, indigo, carries meaning in the chrome and appears in exactly two places. Lines are hairlines; there are no boxes and no shadows. Motion is short fades only.",
+    "overview": "The window and document share a warm paper background. Moru introduces itself on the first screen with the glass app icon and a read-only prompt. Once a file opens, the title bar shows its name and proxy icon. One toolbar follows the focused pane. Each pane keeps its own view and reading position.",
     "keyCharacteristics": [
-      "Paper ground (`paper`) behind chrome and content alike; follows system light/dark.",
-      "One indigo, in the chrome only on the selected view segment and the footer status dot.",
-      "Two full-width hairlines: under the toolbar and above the footer. Nothing else is boxed.",
-      "Monochrome toolbar icons; numbers in tabular figures; hex in SF Mono.",
-      "The file fades up 160 ms on open, views cross-fade 120 ms, Reduce Motion makes both instant."
+      "Warm light and dark surfaces follow the system appearance or the selected theme.",
+      "Indigo identifies the primary action, selected view, active status, links and offsets.",
+      "Native SF Symbols, system labels and tabular numbers keep commands and file details distinct.",
+      "Content scrolls below the toolbar and above the footer. The split divider stays in the reading area.",
+      "Document fades last 160 ms on open and 120 ms on a change of view. Reduce Motion skips both."
     ],
     "rules": [
       {
-        "name": "The Two Places Rule",
-        "body": "In the app chrome, indigo appears only on the selected view segment and the footer status dot. Buttons, icons, hairlines, labels and the pager never take it. Its rarity is what marks \"this is the view you are in\".",
+        "name": "Focus",
+        "body": "Show focus with weight or selection as well as color. Keep the window title, toolbar and menu checks in sync.",
         "section": "colors"
       },
       {
-        "name": "The One Ground Rule",
-        "body": "Chrome and content share `paper`. No surface gets its own fill to separate it from its neighbour; hairlines do that.",
+        "name": "Surfaces",
+        "body": "Use the paper background for reading. Keep subtle fills for code, table headers and groups of related settings.",
         "section": "colors"
       },
       {
-        "name": "The Tabular Figures Rule",
-        "body": "Every number in the chrome (size, page, page total) is set with monospaced digits so it does not jitter as it changes.",
+        "name": "Numbers",
+        "body": "Use tabular digits for file size, page number and total. Set the byte grid in monospaced type.",
         "section": "typography"
       },
       {
-        "name": "The Hairline Rule",
-        "body": "Exactly one full-width hairline under the toolbar accessory and one above the footer, both drawn by the app with the system separator box. The toolbar one is drawn by Moru because the system title-bar separator does not show over a title-bar accessory. Do not add boxes, borders or extra rules in the chrome.",
+        "name": "Separators",
+        "body": "Keep a system separator below the toolbar and above each footer. Leave window shadows to AppKit.",
         "section": "elevation"
       }
     ],
     "dos": [
-      "Do keep indigo to the selected segment and the footer status dot in the chrome (The Two Places Rule).",
-      "Do use `paper` as the ground for any new view, so content and chrome stay one sheet.",
-      "Do use borderless SF Symbol buttons tinted `secondaryLabelColor` for toolbar actions.",
-      "Do set chrome numbers in monospaced-digit system type; set raw bytes in SF Mono.",
-      "Do fade only: 160 ms reveal, 120 ms view switch, instant under Reduce Motion.",
-      "Do add every UI string to both the Korean and English tables."
+      "Keep the first window focused on opening a file.",
+      "Label symbols in Korean and English and show keyboard shortcuts in tooltips.",
+      "Show the drop destination before a file is released.",
+      "Restore the reading position and selection when switching views on the same page.",
+      "Preserve keyboard access to wide tables and code blocks."
     ],
     "donts": [
-      "Don't tint toolbar icons, buttons or hairlines indigo or the system accent.",
-      "Don't use a bordered toolbar bezel for icon buttons; it ignores the tint.",
-      "Don't rely on the system title-bar separator under the accessory; it does not show there.",
-      "Don't add shadows, cards or boxed panels; separate with the two hairlines only.",
-      "Don't add a second mark, button or line to the empty window."
+      "Do not show the reader toolbar in a single empty window.",
+      "Do not let content or a split divider overlap the toolbar.",
+      "Do not wrap a hex row or change the plain text copied from it.",
+      "Do not activate stale search results.",
+      "Do not probe protected folders when opening Find File."
     ]
   }
 }

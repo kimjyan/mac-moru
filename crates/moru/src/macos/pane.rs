@@ -5,38 +5,54 @@ use super::line_ruler::{line_range, LineRuler};
 use super::settings::Settings;
 use super::strings::strings;
 use super::window::{
-    bar, button, fade_in, fill, fill_below, indigo, markdown_view, paper, welcome_view,
-    FOOTER_HEIGHT,
+    attach, bar, empty_notice, fade_in, fill, fill_below, icon_button, indigo, markdown_view,
+    paper, welcome_view, ReaderToolbar, Welcome, FOOTER_HEIGHT,
 };
 use super::Delegate;
-use block2::RcBlock;
-use moru_reader::format_hex;
+use moru_reader::format_hex_with_ranges;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{sel, AllocAnyThread, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSButton, NSColor, NSFont, NSImage,
-    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutYAxisAnchor, NSMenuItem,
-    NSScrollView, NSSegmentedControl, NSSplitView, NSStackView, NSTextField, NSTextView, NSView,
-    NSWindow, NSWorkspace,
+    NSAccessibility, NSButton, NSColor, NSFont, NSImage, NSImageScaling,
+    NSImageSymbolConfiguration, NSImageView, NSLayoutConstraint, NSLayoutConstraintOrientation,
+    NSLineBreakMode, NSMenuItem, NSScrollView, NSSplitView, NSStackView, NSTextAlignment,
+    NSTextField, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{ns_string, NSArray, NSPoint, NSRange, NSSize, NSString, NSURL};
 use objc2_pdf_kit::{PDFDocument, PDFView};
 use objc2_quick_look_ui::{QLPreviewView, QLPreviewViewStyle};
 use objc2_web_kit::WKWebView;
 use std::cell::{Cell, RefCell};
-use std::ptr::NonNull;
 use std::rc::Rc;
 
-/// File-open reveal and view-switch cross-fade, in seconds.
+/// File-open and view-switch fades, in seconds.
 const REVEAL: f64 = 0.16;
 const SWITCH: f64 = 0.12;
+
+#[derive(Clone, Copy)]
+struct ReadingPosition {
+    first_character: usize,
+    offset: NSPoint,
+    selection: NSRange,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Change {
+    Open,
+    Switch,
+    Update,
+}
 
 pub(super) struct Pane {
     pub root: Retained<NSView>,
     window: Retained<NSWindow>,
     /// The window's view switch; a pane updates it only while it has the focus.
-    modes: Retained<NSSegmentedControl>,
+    toolbar: Rc<ReaderToolbar>,
+    heading: Retained<NSTextField>,
+    heading_height: Retained<NSLayoutConstraint>,
+    status_chip: Retained<NSImageView>,
+    wrap_lines: Cell<bool>,
     focused: Cell<bool>,
     mode: Cell<Mode>,
     /// Whether the preview and text segments can be chosen for the open file.
@@ -44,8 +60,9 @@ pub(super) struct Pane {
     /// The open file's URL, for the window title; kept apart from `file`, which callers borrow.
     shown_url: RefCell<Option<Retained<NSURL>>>,
     pub file: RefCell<Option<OpenFile>>,
-    welcome: Retained<NSStackView>,
+    welcome: Welcome,
     reader: Retained<NSView>,
+    empty: Retained<NSStackView>,
     scroll: Retained<NSScrollView>,
     text: Retained<NSTextView>,
     ruler: Retained<LineRuler>,
@@ -60,9 +77,7 @@ pub(super) struct Pane {
     settings: Rc<Cell<Settings>>,
     line_numbers: Rc<Cell<bool>>,
     status: Retained<NSTextField>,
-    /// Bumped on every view switch so a stale cross-fade does not hide the current view.
-    switches: Rc<Cell<u64>>,
-    revealing: Cell<bool>,
+    positions: Cell<[Option<ReadingPosition>; Mode::ALL.len()]>,
     size: Retained<NSTextField>,
     pager: Retained<NSStackView>,
     pub page_input: Retained<NSTextField>,
@@ -75,8 +90,7 @@ impl Pane {
     pub fn new(
         delegate: &Delegate,
         window: &NSWindow,
-        top: &NSLayoutYAxisAnchor,
-        modes: &NSSegmentedControl,
+        toolbar: Rc<ReaderToolbar>,
         parent: &NSSplitView,
         settings: Rc<Cell<Settings>>,
         line_numbers: Rc<Cell<bool>>,
@@ -87,9 +101,37 @@ impl Pane {
         parent.addArrangedSubview(&root);
         // Registered once in the window, where AppKit routes drags to it.
         super::drop::accept(&root);
+        let heading = NSTextField::labelWithString(ns_string!("Moru"), mtm);
+        heading.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        heading.setUsesSingleLineMode(true);
+        heading.setAlignment(NSTextAlignment::Center);
+        let slot = NSView::new(mtm);
+        attach(&root, &slot);
+        attach(&slot, &heading);
+        let heading_height = slot.heightAnchor().constraintEqualToConstant(0.0);
+        for constraint in [
+            slot.topAnchor().constraintEqualToAnchor(&root.topAnchor()),
+            slot.leadingAnchor()
+                .constraintEqualToAnchor(&root.leadingAnchor()),
+            slot.trailingAnchor()
+                .constraintEqualToAnchor(&root.trailingAnchor()),
+            heading
+                .leadingAnchor()
+                .constraintEqualToAnchor_constant(&slot.leadingAnchor(), 12.0),
+            heading
+                .trailingAnchor()
+                .constraintEqualToAnchor_constant(&slot.trailingAnchor(), -12.0),
+            heading
+                .centerYAnchor()
+                .constraintEqualToAnchor(&slot.centerYAnchor()),
+            heading_height.clone(),
+        ] {
+            constraint.setActive(true);
+        }
+        let top = &slot.bottomAnchor();
         let welcome = welcome_view(delegate, &root);
         let reader = NSView::new(mtm);
-        fill(&root, &reader, 0.0, 0.0);
+        fill_below(&root, &reader, top, 0.0);
         reader.setHidden(true);
 
         let scroll = NSTextView::scrollableTextView(mtm);
@@ -104,13 +146,16 @@ impl Pane {
         text.setIncrementalSearchingEnabled(true);
         // A text view takes file drops itself; let them fall through to the pane.
         text.unregisterDraggedTypes();
-        text.setTextContainerInset(NSSize::new(28.0, 20.0));
+        text.setTextContainerInset(NSSize::new(22.0, 18.0));
+        let style = objc2_app_kit::NSMutableParagraphStyle::new();
+        style.setLineSpacing(3.0);
+        text.setDefaultParagraphStyle(Some(&style));
         text.setBackgroundColor(&paper());
         scroll.setBackgroundColor(&paper());
         let ruler = LineRuler::new(&scroll, &text);
         scroll.setVerticalRulerView(Some(&ruler));
         scroll.setHasVerticalRuler(true);
-        // The scroll view insets its own content below the title bar, so text scrolls under it.
+        scroll.setAutomaticallyAdjustsContentInsets(false);
         fill(&reader, &scroll, 0.0, FOOTER_HEIGHT);
 
         // Normal style embeds a read-only Quick Look view; it closes with its window.
@@ -122,7 +167,7 @@ impl Pane {
             )
         };
         if let Some(view) = &preview {
-            fill_below(&reader, view, top, FOOTER_HEIGHT);
+            fill(&reader, view, 0.0, FOOTER_HEIGHT);
             view.setHidden(true);
             // Let a dropped file fall through to the pane, which opens it.
             view.unregisterDraggedTypes();
@@ -139,16 +184,22 @@ impl Pane {
         // Holds the PDF or image view only while one is on screen: either view, even hidden,
         // makes AppKit refuse file drags anywhere over the pane.
         let native = NSView::new(mtm);
-        fill_below(&reader, &native, top, FOOTER_HEIGHT);
+        fill(&reader, &native, 0.0, FOOTER_HEIGHT);
         native.setHidden(true);
         let markdown_view = markdown_view(delegate, scroll.frame());
         // The delegate outlives the window and implements the navigation policy method.
         unsafe { markdown_view.setNavigationDelegate(Some(ProtocolObject::from_ref(delegate))) };
-        fill_below(&reader, &markdown_view, top, FOOTER_HEIGHT);
+        fill(&reader, &markdown_view, 0.0, FOOTER_HEIGHT);
         markdown_view.setHidden(true);
 
         let s = strings();
+        let empty = empty_notice(&reader, &scroll, "doc", s.empty_file);
         let status = NSTextField::labelWithString(ns_string!(""), mtm);
+        status.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        status.setContentCompressionResistancePriority_forOrientation(
+            250.,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
         status.setFont(Some(&NSFont::systemFontOfSize(12.0)));
         status.setTextColor(Some(&NSColor::secondaryLabelColor()));
         let status_chip = NSImageView::new(mtm);
@@ -162,7 +213,7 @@ impl Pane {
         status_chip.setSymbolConfiguration(Some(
             &NSImageSymbolConfiguration::configurationWithPointSize_weight(6.0, 0.0),
         ));
-        status_chip.setContentTintColor(Some(&indigo()));
+        status_chip.setAccessibilityElement(false);
         let kind = NSStackView::stackViewWithViews(
             &NSArray::<NSView>::from_slice(&[&status_chip, &status]),
             mtm,
@@ -173,13 +224,21 @@ impl Pane {
             12.0, 0.0,
         )));
         size.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        let previous = button(delegate, s.previous, sel!(previousPage:));
-        let next = button(delegate, s.next, sel!(nextPage:));
+        let previous = icon_button(
+            delegate,
+            "chevron.left",
+            s.previous,
+            "",
+            sel!(previousPage:),
+        );
+        let next = icon_button(delegate, "chevron.right", s.next, "", sel!(nextPage:));
         let page_input = NSTextField::textFieldWithString(ns_string!("1"), mtm);
+        page_input.setAlignment(NSTextAlignment::Center);
+        page_input.setAccessibilityLabel(Some(&NSString::from_str(s.page_number)));
         page_input.setToolTip(Some(&NSString::from_str(s.page_hint)));
         page_input
             .widthAnchor()
-            .constraintEqualToConstant(66.0)
+            .constraintEqualToConstant(50.0)
             .setActive(true);
         // Delegate implements goToPage: with the single sender argument.
         unsafe {
@@ -196,10 +255,12 @@ impl Pane {
             &NSArray::<NSView>::from_slice(&[&previous, &page_input, &page_total, &next]),
             mtm,
         );
-        pager.setSpacing(6.0);
+        pager.setSpacing(4.0);
+        page_total.setTextColor(Some(&NSColor::secondaryLabelColor()));
         let info =
             NSStackView::stackViewWithViews(&NSArray::<NSView>::from_slice(&[&pager, &size]), mtm);
-        info.setSpacing(16.0);
+        info.setSpacing(12.0);
+        info.setVisibilityPriority_forView(700.0, &size);
         let footer = bar(mtm, &reader, &kind, &info, FOOTER_HEIGHT);
         footer
             .bottomAnchor()
@@ -209,7 +270,11 @@ impl Pane {
         Rc::new(Self {
             root,
             window: window.retain(),
-            modes: modes.retain(),
+            toolbar,
+            heading,
+            heading_height,
+            status_chip,
+            wrap_lines: Cell::new(true),
             focused: Cell::new(false),
             mode: Cell::new(Mode::Text),
             can: Cell::new((false, false)),
@@ -217,6 +282,7 @@ impl Pane {
             file: RefCell::default(),
             welcome,
             reader,
+            empty,
             scroll,
             text,
             ruler,
@@ -229,8 +295,7 @@ impl Pane {
             settings,
             line_numbers,
             status,
-            switches: Rc::default(),
-            revealing: Cell::new(false),
+            positions: Cell::default(),
             size,
             pager,
             page_input,
@@ -259,17 +324,28 @@ impl Pane {
     /// Takes or gives up the focus; the focused pane drives the view switch and the title.
     pub fn set_focused(&self, on: bool) {
         self.focused.set(on);
-        // The other pane's footer steps back so the focused one reads as current.
-        let color = if on || !self.is_split() {
-            NSColor::secondaryLabelColor()
+        let split = self.is_split();
+        self.heading_height
+            .setConstant(if split { 32.0 } else { 0.0 });
+        self.heading.setHidden(!split);
+        self.welcome.brand.setHidden(split);
+        self.heading.setFont(Some(&NSFont::systemFontOfSize_weight(
+            12.0,
+            if on { 0.3 } else { 0.0 },
+        )));
+        self.heading.setTextColor(Some(&*if on {
+            NSColor::labelColor()
         } else {
-            NSColor::tertiaryLabelColor()
+            NSColor::secondaryLabelColor()
+        }));
+        let tint = if on {
+            indigo()
+        } else {
+            NSColor::secondaryLabelColor()
         };
-        self.status.setTextColor(Some(&*color));
-        if on {
-            self.sync_modes();
-            self.sync_title();
-        }
+        self.status_chip.setContentTintColor(Some(&tint));
+        self.sync_title();
+        self.sync_modes();
     }
 
     fn is_split(&self) -> bool {
@@ -277,31 +353,39 @@ impl Pane {
         unsafe { self.root.superview() }.is_some_and(|parent| parent.subviews().count() > 1)
     }
 
-    fn sync_modes(&self) {
-        if !self.focused.get() {
-            return;
-        }
-        let open = self.shown_url.borrow().is_some();
+    pub fn is_open(&self) -> bool {
+        self.shown_url.borrow().is_some()
+    }
+
+    pub fn can_show(&self, mode: Mode) -> bool {
         let (preview, text) = self.can.get();
-        self.modes.setEnabled(open);
-        self.modes
-            .setEnabled_forSegment(preview, Mode::Preview as isize);
-        self.modes.setEnabled_forSegment(text, Mode::Text as isize);
-        self.modes
-            .setSelectedSegment(if open { self.mode.get() as isize } else { -1 });
+        self.is_open()
+            && match mode {
+                Mode::Preview => preview,
+                Mode::Text => text,
+                Mode::Hex => true,
+            }
+    }
+
+    fn sync_modes(&self) {
+        if self.focused.get() {
+            self.toolbar.sync(&self.window, self, self.is_split());
+        }
     }
 
     fn sync_title(&self) {
-        if !self.focused.get() {
-            return;
-        }
         let url = self.shown_url.borrow();
-        self.window.setRepresentedURL(url.as_deref());
         let name = url.as_deref().and_then(|url| url.lastPathComponent());
-        self.window
-            .setTitle(name.as_deref().unwrap_or(ns_string!("Moru")));
-        // Empty window: no content behind the bar, so let the paper run through it.
-        self.window.setTitlebarAppearsTransparent(url.is_none());
+        let name = name.as_deref().unwrap_or(ns_string!("Moru"));
+        let empty = NSString::from_str(strings().empty_pane);
+        self.heading
+            .setStringValue(if url.is_some() { name } else { &empty });
+        self.heading
+            .setToolTip(url.as_ref().and_then(|u| u.path()).as_deref());
+        if self.focused.get() {
+            self.window.setRepresentedURL(url.as_deref());
+            self.window.setTitle(name);
+        }
     }
 
     /// Back to the empty prompt, as at launch. Clearing Quick Look also stops playing media.
@@ -310,15 +394,12 @@ impl Pane {
             unsafe { view.setPreviewItem(None) };
             view.setHidden(true);
         }
+        self.clear_previews();
         self.show_native(None, None);
-        unsafe {
-            self.markdown_view
-                .loadHTMLString_baseURL(ns_string!(""), None)
-        };
         self.markdown_view.setHidden(true);
         self.text.setString(ns_string!(""));
         self.reader.setHidden(true);
-        self.welcome.setHidden(false);
+        self.welcome.view.setHidden(false);
         *self.shown_url.borrow_mut() = None;
         self.sync_modes();
         self.sync_title();
@@ -327,16 +408,29 @@ impl Pane {
     pub fn opened(&self, file: &OpenFile) {
         *self.shown_url.borrow_mut() = Some(file.url.clone());
         self.sync_title();
-        self.welcome.setHidden(true);
+        self.welcome.view.setHidden(true);
         self.reader.setHidden(false);
-        self.revealing.set(true);
-        self.display(
+        self.clear_previews();
+        self.render(
             file,
             file.initial_mode(self.settings.get().markdown_preview),
+            Change::Open,
         );
-        self.revealing.set(false);
-        // The signature move: the file comes up from behind the paper; the bars stay still.
-        fade_in(self.shown(), REVEAL);
+        self.focus_content();
+    }
+
+    pub fn focus_content(&self) {
+        if !self.is_focused() || !self.is_open() || self.reader.isHiddenOrHasHiddenAncestor() {
+            return;
+        }
+        let target: &NSView = match self.mode() {
+            Mode::Text | Mode::Hex => &self.text,
+            Mode::Preview if self.pdf_view.isDescendantOf(&self.native) => &self.pdf_view,
+            Mode::Preview => self.shown(),
+        };
+        if target.acceptsFirstResponder() {
+            self.window.makeFirstResponder(Some(target));
+        }
     }
 
     /// Opens the find bar over the text or hex view.
@@ -379,12 +473,25 @@ impl Pane {
 
     /// Shows or hides the line numbers after View > Show Line Numbers changed.
     pub fn refresh_ruler(&self) {
-        self.scroll
-            .setRulersVisible(self.line_numbers.get() && self.mode() == Mode::Text);
+        let numbered = self.line_numbers.get() && self.mode() == Mode::Text;
+        self.scroll.setRulersVisible(numbered);
+        self.text
+            .setTextContainerInset(NSSize::new(if numbered { 10.0 } else { 22.0 }, 18.0));
     }
 
     /// Wraps long lines at the pane edge, or lets them run on with a horizontal scroller.
     pub fn set_wrap(&self, wrap: bool) {
+        let position =
+            (self.is_open() && self.mode() == Mode::Text).then(|| self.reading_position());
+        self.wrap_lines.set(wrap);
+        self.apply_wrap();
+        if let Some(position) = position {
+            self.restore_position(position);
+        }
+    }
+
+    fn apply_wrap(&self) {
+        let wrap = self.wrap_lines.get() && self.mode() != Mode::Hex;
         let Some(container) = (unsafe { self.text.textContainer() }) else {
             return;
         };
@@ -410,6 +517,7 @@ impl Pane {
         let visible = clip.documentVisibleRect();
         let height = self.text.frame().size.height;
         let at_end = visible.origin.y + visible.size.height >= height - 1.0;
+        self.clear_previews();
         self.display(file, self.mode());
         if let Some(view) = self.preview.as_ref().filter(|view| !view.isHidden()) {
             // The item URL is unchanged, so Quick Look must be told to read it again.
@@ -424,27 +532,65 @@ impl Pane {
         }
     }
 
+    fn clear_previews(&self) {
+        unsafe { self.pdf_view.setDocument(None) };
+        self.clear_rendered();
+    }
+
+    pub fn clear_rendered(&self) {
+        if !self.markdown_document.take().1.is_empty() {
+            unsafe {
+                self.markdown_view
+                    .loadHTMLString_baseURL(ns_string!(""), None)
+            };
+        }
+    }
+
+    pub fn switch_mode(&self, file: &OpenFile, mode: Mode) {
+        if self.mode() != Mode::Preview {
+            let mut positions = self.positions.get();
+            positions[self.mode() as usize] = Some(self.reading_position());
+            self.positions.set(positions);
+        }
+        self.render(file, mode, Change::Switch);
+    }
+
     pub fn display(&self, file: &OpenFile, requested: Mode) {
+        self.render(file, requested, Change::Update);
+    }
+
+    fn render(&self, file: &OpenFile, requested: Mode, change: Change) {
+        if change != Change::Switch {
+            self.positions.take();
+        }
         let decoded = file
             .encoding
             .and_then(|encoding| encoding.decode(&file.page));
-        let can_preview = self.preview.is_some() || file.rendered.is_some();
-        let old = self.shown().retain();
+        let native = file.native_preview();
+        let empty = file.byte_len() == 0;
+        let can_preview =
+            !empty && (self.preview.is_some() || file.rendered.is_some() || native.is_some());
+        let old = self.shown();
         let mode = match requested {
+            Mode::Preview if !can_preview && decoded.is_some() => Mode::Text,
             Mode::Preview if !can_preview => Mode::Hex,
             Mode::Text if decoded.is_none() => Mode::Hex,
             other => other,
         };
-        self.mode.set(mode);
+        if self.mode.replace(mode) != mode {
+            self.apply_wrap();
+        }
         self.can.set((can_preview, decoded.is_some()));
         self.sync_modes();
         let show_preview = mode == Mode::Preview;
         let source = file.rendered.as_ref().filter(|_| show_preview);
-        let native = file
-            .native_preview()
-            .filter(|_| show_preview && source.is_none());
+        let native = native.filter(|_| show_preview && source.is_none());
         let pdf = (native == Some(Native::Pdf))
-            .then(|| unsafe { PDFDocument::initWithURL(PDFDocument::alloc(), &file.url) })
+            .then(|| unsafe {
+                self.pdf_view
+                    .document()
+                    .or_else(|| PDFDocument::initWithURL(PDFDocument::alloc(), &file.url))
+            })
             .flatten();
         let image = (native == Some(Native::Image))
             .then(|| NSImage::initWithContentsOfURL(NSImage::alloc(), &file.url))
@@ -463,14 +609,11 @@ impl Pane {
             }
             view.setHidden(!show_quick_look);
         }
-        if source.is_some() || !self.markdown_view.isHidden() {
-            let html = source
-                .map(|s| s.html(self.settings.get().allow_remote_images))
-                .unwrap_or_default();
-            // Relative links and images resolve against the markdown file's folder.
-            let base = source
-                .filter(|s| matches!(s, Rendered::Markdown(_)))
-                .and(file.url.URLByDeletingLastPathComponent());
+        if let Some(rendered) = source.filter(|_| self.markdown_document.borrow().1.is_empty()) {
+            let html = rendered.html(self.settings.get().allow_remote_images);
+            let base = matches!(rendered, Rendered::Markdown(_))
+                .then(|| file.url.URLByDeletingLastPathComponent())
+                .flatten();
             let text = |url: Option<Retained<NSString>>| url.map(|u| u.to_string());
             *self.markdown_document.borrow_mut() = (
                 text(base.as_deref().and_then(|url| url.absoluteString()))
@@ -483,8 +626,11 @@ impl Pane {
             };
         }
         self.markdown_view.setHidden(source.is_none());
+        self.empty.setHidden(!empty);
         self.scroll.setHidden(show_preview);
+        self.refresh_ruler();
         if !show_preview {
+            let mut columns = Vec::new();
             let (content, font) = if mode == Mode::Text {
                 (
                     decoded.unwrap_or_default(),
@@ -492,39 +638,57 @@ impl Pane {
                 )
             } else {
                 (
-                    format_hex(file.page.bytes(), file.page.offset()),
+                    format_hex_with_ranges(
+                        file.page.bytes(),
+                        file.page.offset(),
+                        |address, ascii| {
+                            columns.push((NSRange::from(address), NSRange::from(ascii)));
+                        },
+                    ),
                     NSFont::monospacedSystemFontOfSize_weight(12.0, 0.0),
                 )
             };
-            self.text.setFont(Some(&font));
-            self.text.setTextColor(Some(&NSColor::textColor()));
             if mode == Mode::Text {
                 let lines = content.matches('\n').count() as u64;
                 self.ruler.show(file.first_line, lines);
             }
             self.text.setString(&NSString::from_str(&content));
-            self.text.setSelectedRange(NSRange::new(0, 0));
-            self.text.scrollRangeToVisible(NSRange::new(0, 0));
+            self.text.setFont(Some(&font));
+            self.text.setTextColor(Some(&NSColor::textColor()));
+            if mode == Mode::Hex {
+                shade_hex(&self.text, &columns);
+            }
+            if let Some(position) = self.positions.get()[mode as usize] {
+                self.restore_position(position);
+            } else {
+                self.text.setSelectedRange(NSRange::new(0, 0));
+                self.text.scrollRangeToVisible(NSRange::new(0, 0));
+            }
         }
-        self.refresh_ruler();
-
-        if !self.revealing.get() {
-            self.cross_fade(&old);
+        let shown = self.shown();
+        if change == Change::Open {
+            fade_in(shown, REVEAL);
+        } else if !std::ptr::eq(old, shown) {
+            fade_in(shown, SWITCH);
         }
 
         let s = strings();
         // Quick Look is showing the file as a document, so name its kind rather than "binary".
-        let quick_look_kind = show_quick_look.then(|| file.kind_name()).flatten();
-        let kind = match (file.byte_len(), mode, file.encoding, quick_look_kind) {
-            (0, _, _, _) => s.empty_file.to_owned(),
+        let kind = match (file.byte_len(), mode, file.encoding) {
+            (0, _, _) => s.empty_file.to_owned(),
             _ if source.is_some() => source.map(Rendered::label).unwrap_or_default().to_owned(),
-            (_, _, _, Some(name)) => name,
-            (_, Mode::Text, Some(encoding), _) => encoding.label().to_owned(),
-            (_, Mode::Hex, _, _) if requested == Mode::Text => s.hex_page.to_owned(),
-            (_, _, Some(encoding), _) => encoding.label().to_owned(),
+            (_, Mode::Preview, _) => file
+                .kind_name()
+                .unwrap_or_else(|| s.mode_preview.to_owned()),
+            (_, Mode::Text, Some(encoding)) => encoding.label().to_owned(),
+            (_, Mode::Hex, _) if requested == Mode::Text => s.hex_page.to_owned(),
+            (_, _, Some(encoding)) => encoding.label().to_owned(),
             _ => s.binary.to_owned(),
         };
-        self.status.setStringValue(&NSString::from_str(&kind));
+        let kind = NSString::from_str(&kind);
+        self.status.setStringValue(&kind);
+        let detail = format!("{kind} · {}", (s.bytes)(file.byte_len()));
+        self.status.setToolTip(Some(&NSString::from_str(&detail)));
         self.size
             .setStringValue(&NSString::from_str(&(s.bytes)(file.byte_len())));
         self.pager.setHidden(show_preview || file.page_count() == 1);
@@ -537,8 +701,6 @@ impl Pane {
 
     /// Puts the PDF or image view on screen, or takes both off when neither is given.
     fn show_native(&self, pdf: Option<&PDFDocument>, image: Option<&NSImage>) {
-        unsafe { self.pdf_view.setDocument(pdf) };
-        self.image_view.setImage(image);
         for (view, on) in [
             (&**self.pdf_view as &NSView, pdf.is_some()),
             (&self.image_view, image.is_some()),
@@ -550,6 +712,18 @@ impl Pane {
             }
         }
         self.native.setHidden(pdf.is_none() && image.is_none());
+        if let Some(document) = pdf.filter(|_| unsafe { self.pdf_view.document().is_none() }) {
+            self.root.layoutSubtreeIfNeeded();
+            unsafe {
+                self.pdf_view.setDocument(Some(document));
+                if !document.isLocked() && document.pageCount() > 0 {
+                    if let Some(first) = document.pageAtIndex(0) {
+                        self.pdf_view.goToPage(&first);
+                    }
+                }
+            }
+        }
+        self.image_view.setImage(image);
     }
 
     /// The content view on screen: markdown, Quick Look, or the text/hex scroll view.
@@ -562,80 +736,83 @@ impl Pane {
         }
     }
 
-    /// Keeps `old` on screen while the newly shown view takes its place, then hides it.
-    fn cross_fade(&self, old: &Retained<NSView>) {
-        let new = self.shown();
-        if std::ptr::eq(&**old, new)
-            || NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
-        {
-            return;
-        }
-        // Subview order: scroll view, Quick Look, markdown. The upper view does the fading.
-        let rank = |view: &NSView| {
-            [&*self.scroll as &NSView, &self.markdown_view]
-                .iter()
-                .position(|v| std::ptr::eq(*v, view))
-                .map_or(1, |i| i * 2)
-        };
-        let new_on_top = rank(new) > rank(old);
-        old.setHidden(false);
-        if new_on_top {
-            new.setAlphaValue(0.0);
-        }
-        let generation = self.switches.get() + 1;
-        self.switches.set(generation);
-        let (switches, old, new) = (self.switches.clone(), old.clone(), new.retain());
-        let changes = RcBlock::new({
-            let (old, new) = (old.clone(), new.clone());
-            move |context: NonNull<NSAnimationContext>| {
-                // AppKit passes the current, valid animation context.
-                unsafe { context.as_ref() }.setDuration(SWITCH);
-                if new_on_top {
-                    new.animator().setAlphaValue(1.0);
-                } else {
-                    old.animator().setAlphaValue(0.0);
-                }
-            }
-        });
-        let done = RcBlock::new(move || {
-            if switches.get() == generation {
-                old.setHidden(true);
-            }
-            old.setAlphaValue(1.0);
-            new.setAlphaValue(1.0);
-        });
-        NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
-    }
-
     pub fn markdown_document(&self) -> (String, String) {
         self.markdown_document.borrow().clone()
     }
 
     /// Changes only the font, so the reading position and selection stay put.
     pub fn set_text_font_size(&self, size: f64) {
-        if self.mode() != Mode::Text || self.shown_url.borrow().is_none() {
+        if self.mode() != Mode::Text || !self.is_open() {
             return;
         }
-        // Keep the first visible character on top; the old offset lands elsewhere once lines resize.
-        let top = self
+        let position = self.reading_position();
+        self.text.setFont(Some(&NSFont::systemFontOfSize(size)));
+        self.restore_position(position);
+    }
+
+    fn reading_position(&self) -> ReadingPosition {
+        let first_character = self
             .text
             .characterIndexForInsertionAtPoint(self.text.visibleRect().origin);
-        self.text.setFont(Some(&NSFont::systemFontOfSize(size)));
-        // Asking for the layout manager keeps this text view on TextKit 1, which is fine for plain text.
-        if let Some(layout) = unsafe { self.text.layoutManager() } {
-            let glyph = layout.glyphIndexForCharacterAtIndex(top);
-            // A null range pointer is allowed; the call lays out text up to this glyph.
-            let line = unsafe {
-                layout.lineFragmentRectForGlyphAtIndex_effectiveRange(glyph, std::ptr::null_mut())
-            };
-            let inset = self.text.textContainerOrigin();
-            self.text
-                .scrollPoint(NSPoint::new(0.0, line.origin.y + inset.y));
+        let mut offset = self.scroll.contentView().documentVisibleRect().origin;
+        // Measure from the same character even when another view changes the font or pane width.
+        offset.y -= self.line_top(first_character);
+        ReadingPosition {
+            first_character,
+            offset,
+            selection: self.text.selectedRange(),
         }
+    }
+
+    fn restore_position(&self, position: ReadingPosition) {
+        self.text.setSelectedRange(position.selection);
+        self.scroll.layoutSubtreeIfNeeded();
+        let clip = self.scroll.contentView();
+        let mut origin = position.offset;
+        origin.y += self.line_top(position.first_character);
+        clip.scrollToPoint(origin);
+        self.scroll.reflectScrolledClipView(&clip);
+    }
+
+    fn line_top(&self, character: usize) -> f64 {
+        if character >= self.text.string().length() {
+            return 0.0;
+        }
+        let Some(layout) = (unsafe { self.text.layoutManager() }) else {
+            return 0.0;
+        };
+        let glyph = layout.glyphIndexForCharacterAtIndex(character);
+        // TextKit accepts a null out parameter when only the line rectangle is needed.
+        let line = unsafe {
+            layout.lineFragmentRectForGlyphAtIndex_effectiveRange(glyph, std::ptr::null_mut())
+        };
+        line.origin.y + self.text.textContainerOrigin().y
     }
 
     pub fn set_page_number(&self, number: u64) {
         self.page_input
             .setStringValue(&NSString::from_str(&number.to_string()));
+    }
+}
+
+/// Hex rows are ASCII, so a byte offset is also a TextKit UTF-16 index. Temporary ink
+/// keeps the original plain text intact for selection, searching and copying.
+fn shade_hex(text: &NSTextView, columns: &[(NSRange, NSRange)]) {
+    let Some(layout) = (unsafe { text.layoutManager() }) else {
+        return;
+    };
+    let address = indigo();
+    let ascii = NSColor::secondaryLabelColor();
+    for &(offset, printable) in columns {
+        for (color, range) in [(&address, offset), (&ascii, printable)] {
+            // NSForegroundColorAttributeName takes an NSColor.
+            unsafe {
+                layout.addTemporaryAttribute_value_forCharacterRange(
+                    objc2_app_kit::NSForegroundColorAttributeName,
+                    color,
+                    range,
+                )
+            };
+        }
     }
 }

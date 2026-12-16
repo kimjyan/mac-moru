@@ -25,6 +25,7 @@ define_class!(
             super::window::paper().setFill();
             // Views no longer clip to their bounds (macOS 14), and the dirty rect can reach
             // into the text beside the ruler; filling it would paint over the text.
+            objc2_app_kit::NSRectClip(self.bounds());
             NSRectFill(self.bounds());
             self.draw_numbers();
         }
@@ -64,7 +65,11 @@ impl LineRuler {
             return;
         };
         let units: Vec<u16> = text.string().to_string().encode_utf16().collect();
-        let visible = text.visibleRect();
+        if units.is_empty() {
+            return;
+        }
+        let mut visible = text.visibleRect();
+        visible.origin.y -= text.textContainerOrigin().y;
         let glyphs = layout.glyphRangeForBoundingRect_inTextContainer(visible, &container);
         let shown = unsafe {
             layout.characterRangeForGlyphRange_actualGlyphRange(glyphs, std::ptr::null_mut())

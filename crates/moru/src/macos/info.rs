@@ -7,7 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::file::OpenFile;
 use super::strings::strings;
-use objc2_foundation::{NSDate, NSDateFormatter, NSDateFormatterStyle};
+use objc2::rc::Retained;
+use objc2::MainThreadOnly;
+use objc2_app_kit::{
+    NSAccessibility, NSAlert, NSColor, NSFont, NSGridCellPlacement, NSGridRowAlignment, NSGridView,
+    NSLineBreakMode, NSTextField, NSView, NSWorkspace,
+};
+use objc2_foundation::{NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSString};
 
 /// CommonCrypto's CC_SHA256_CTX: 8 state words, 2 counters, 16 block words.
 #[repr(C)]
@@ -80,18 +86,12 @@ pub(super) fn detected_format(head: &[u8]) -> Option<&'static str> {
         .map(|&(_, name)| name)
 }
 
-/// The alert's title and its lines; the SHA-256 line comes from `hash_line`.
-pub(super) fn describe(file: &OpenFile) -> (String, String) {
+fn metadata(file: &OpenFile, path: &Path) -> [(&'static str, String); 4] {
     let s = strings();
-    let path = file.url.to_file_path().unwrap_or_default();
-    let name = file
-        .url
-        .lastPathComponent()
-        .map(|n| n.to_string())
-        .unwrap_or_default();
-    let modified = std::fs::metadata(&path)
-        .and_then(|m| m.modified())
-        .ok()
+    let attributes = std::fs::metadata(path).ok();
+    let modified = attributes
+        .as_ref()
+        .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|since| {
             let date = NSDate::dateWithTimeIntervalSince1970(since.as_secs_f64());
@@ -101,12 +101,12 @@ pub(super) fn describe(file: &OpenFile) -> (String, String) {
             format.stringFromDate(&date).to_string()
         });
     let mut head = Vec::new();
-    let _ = File::open(&path).and_then(|f| f.take(32).read_to_end(&mut head));
+    let _ = File::open(path).and_then(|f| f.take(32).read_to_end(&mut head));
     let unknown = || s.info_unknown.to_owned();
-    let text = [
+    [
         (
             s.info_size,
-            (s.bytes)(std::fs::metadata(&path).map_or(file.byte_len(), |m| m.len())),
+            (s.bytes)(attributes.map_or(file.byte_len(), |m| m.len())),
         ),
         (s.info_modified, modified.unwrap_or_else(unknown)),
         (s.info_kind, file.kind_name().unwrap_or_else(unknown)),
@@ -117,58 +117,114 @@ pub(super) fn describe(file: &OpenFile) -> (String, String) {
                 .unwrap_or_else(unknown),
         ),
     ]
-    .map(|(label, value)| format!("{label}: {value}"))
-    .join("\n");
-    (name, text)
 }
 
-/// The SHA-256 line while the file is still being read.
-pub(super) fn hashing_line() -> String {
-    format!("SHA-256: {}", strings().info_hashing)
+pub(super) fn configure(alert: &NSAlert, file: &OpenFile, path: &Path) -> Retained<NSTextField> {
+    let mtm = alert.mtm();
+    alert.setMessageText(&file.url.lastPathComponent().unwrap_or_default());
+    let icon =
+        NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&path.to_string_lossy()));
+    unsafe { alert.setIcon(Some(&icon)) };
+    if let Some(parent) = path
+        .parent()
+        .filter(|_| super::file::belongs_in_recents(path))
+    {
+        let home = std::env::var_os("HOME");
+        let location = home
+            .and_then(|home| parent.strip_prefix(home).ok())
+            .map(|relative| Path::new("~").join(relative));
+        alert.setInformativeText(&NSString::from_str(
+            &location.as_deref().unwrap_or(parent).to_string_lossy(),
+        ));
+    }
+
+    let row = |label: &str, value: &NSTextField| {
+        let title = NSString::from_str(label);
+        let caption = NSTextField::labelWithString(&title, mtm);
+        caption.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        caption.setAccessibilityElement(false);
+        value.setAccessibilityLabel(Some(&title));
+        value.setSelectable(true);
+        NSArray::<NSView>::from_slice(&[&caption, value])
+    };
+    let mut rows = metadata(file, path)
+        .map(|(label, text)| {
+            let value = NSTextField::labelWithString(&NSString::from_str(&text), mtm);
+            value.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+            value.setToolTip(Some(&value.stringValue()));
+            row(label, &value)
+        })
+        .to_vec();
+    let digest =
+        NSTextField::wrappingLabelWithString(&NSString::from_str(strings().info_hashing), mtm);
+    digest.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, 0.0)));
+    digest.setMaximumNumberOfLines(2);
+    digest
+        .heightAnchor()
+        .constraintEqualToConstant(34.0)
+        .setActive(true);
+    rows.push(row("SHA-256", &digest));
+
+    let grid = NSGridView::gridViewWithViews(&NSArray::from_retained_slice(&rows), mtm);
+    grid.setColumnSpacing(14.0);
+    grid.setRowSpacing(9.0);
+    grid.setRowAlignment(NSGridRowAlignment::FirstBaseline);
+    grid.columnAtIndex(0)
+        .setXPlacement(NSGridCellPlacement::Trailing);
+    let values = grid.columnAtIndex(1);
+    values.setXPlacement(NSGridCellPlacement::Fill);
+    values.setWidth(248.0);
+    grid.setFrameSize(grid.fittingSize());
+    alert.setAccessoryView(Some(&grid));
+    digest
 }
 
-/// What File Info shows when hashing ends: the SHA-256 line and the hash to copy, or `None`
-/// when hashing was stopped because the window closed.
 pub(super) fn hash_finished(result: &io::Result<String>) -> Option<(String, Option<String>)> {
     match result {
-        Ok(hash) => Some((format!("SHA-256: {hash}"), Some(hash.clone()))),
+        Ok(hash) => {
+            let (first, second) = hash.split_at(32);
+            Some((format!("{first}\n{second}"), Some(hash.clone())))
+        }
         Err(e) if e.kind() == io::ErrorKind::Interrupted => None,
-        Err(_) => Some((format!("SHA-256: {}", strings().info_unknown), None)),
+        Err(_) => Some((strings().info_unknown.to_owned(), None)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::strings;
-    use super::{detected_format, hash_finished, hashing_line, sha256};
+    use super::{detected_format, hash_finished, sha256};
     use std::io;
     use std::sync::atomic::AtomicBool;
 
     #[test]
-    fn shows_calculating_until_the_hash_is_done() {
-        assert_eq!(
-            hashing_line(),
-            format!("SHA-256: {}", strings().info_hashing)
-        );
+    fn metadata_distinguishes_the_file_kind_from_its_contents() {
+        let path = std::env::temp_dir().join(format!("moru-metadata-{}.txt", std::process::id()));
+        std::fs::write(&path, b"%PDF-1.7").unwrap();
+        let file =
+            super::OpenFile::open(objc2_foundation::NSURL::from_file_path(&path).unwrap()).unwrap();
+        let rows = super::metadata(&file, &path);
+        std::fs::remove_file(path).unwrap();
+        let s = strings();
+        assert_eq!(rows[0], (s.info_size, (s.bytes)(8)));
+        assert_eq!(rows[1].0, s.info_modified);
+        assert_eq!(rows[2].0, s.info_kind);
+        assert_eq!(rows[3], (s.info_format, "PDF".to_owned()));
     }
 
     #[test]
-    fn shows_the_hash_and_offers_to_copy_it() {
-        let done = hash_finished(&Ok("ab12".to_owned()));
-        assert_eq!(
-            done,
-            Some(("SHA-256: ab12".to_owned(), Some("ab12".to_owned())))
-        );
+    fn displays_two_digest_rows_but_copies_the_whole_hash() {
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let done = hash_finished(&Ok(hash.to_owned()));
+        let shown = "ba7816bf8f01cfea414140de5dae2223\nb00361a396177a9cb410ff61f20015ad";
+        assert_eq!(done, Some((shown.to_owned(), Some(hash.to_owned()))));
     }
 
     #[test]
     fn shows_unknown_and_no_copy_when_the_file_cannot_be_read() {
         let error = io::Error::new(io::ErrorKind::NotFound, "gone");
         let done = hash_finished(&Err(error));
-        assert_eq!(
-            done,
-            Some((format!("SHA-256: {}", strings().info_unknown), None))
-        );
+        assert_eq!(done, Some((strings().info_unknown.to_owned(), None)));
     }
 
     #[test]

@@ -1,0 +1,5 @@
+"NSDesktopFolderUsageDescription" = "데스크탑 폴더에서 파일을 찾고 선택한 파일을 여는 데 사용합니다.";
+"NSDocumentsFolderUsageDescription" = "문서 폴더에서 파일을 찾고 선택한 파일을 여는 데 사용합니다.";
+"NSDownloadsFolderUsageDescription" = "다운로드 폴더에서 파일을 찾고 선택한 파일을 여는 데 사용합니다.";
+"NSFileProviderDomainUsageDescription" = "클라우드 저장 공간에서 파일을 찾고 선택한 파일을 여는 데 사용합니다.";
+"파일" = "파일";

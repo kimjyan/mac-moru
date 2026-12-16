@@ -167,6 +167,10 @@ impl TerminalPane {
         Ok(true)
     }
 
+    pub fn belongs_to(&self, window: &NSWindow) -> bool {
+        std::ptr::eq(&*self.views().window, window)
+    }
+
     pub fn is_visible(&self) -> bool {
         !self.views().slot.isHidden()
     }

@@ -8,4 +8,8 @@ app:
 	install -m 755 target/release/moru "$(CONTENTS)/MacOS/moru"
 	install -m 644 packaging/Moru.icns "$(CONTENTS)/Resources/Moru.icns"
 	install -m 644 packaging/Info.plist "$(CONTENTS)/Info.plist"
+	for locale in ko en; do \
+		mkdir -p "$(CONTENTS)/Resources/$$locale.lproj" && \
+		install -m 644 "packaging/$$locale.lproj/InfoPlist.strings" "$(CONTENTS)/Resources/$$locale.lproj/" || exit 1; \
+	done
 	codesign --force --sign - "$(APP)"

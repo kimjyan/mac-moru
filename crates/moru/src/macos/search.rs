@@ -2,8 +2,9 @@
 //!
 //! 이름 비교는 호출하는 쪽에서 미리 접어 둔(NFC 정규화 + 소문자) 문자열로 합니다.
 use std::cmp::Reverse;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{fs, io};
 
 /// 결과 목록에 보여 줄 최대 개수.
 pub(super) const MAX_RESULTS: usize = 50;
@@ -142,12 +143,16 @@ pub(super) fn complete_path(
     path: &Path,
     in_folder: bool,
     fold: impl Fn(&str) -> String,
-) -> Vec<Hit> {
+    stop: &AtomicBool,
+) -> io::Result<Vec<Hit>> {
+    if stop.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     if !in_folder && path.is_file() {
-        return vec![Hit {
+        return Ok(vec![Hit {
             path: path.to_owned(),
             is_dir: false,
-        }];
+        }]);
     }
     let (folder, prefix) = if in_folder {
         (path, String::new())
@@ -157,33 +162,36 @@ pub(super) fn complete_path(
             _ => (path, String::new()),
         }
     };
-    let Ok(entries) = fs::read_dir(folder) else {
-        return Vec::new();
-    };
     let show_hidden = prefix.starts_with('.');
-    let mut hits: Vec<_> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = fold(&entry.file_name().to_string_lossy());
-            if !name.starts_with(&prefix) || (name.starts_with('.') && !show_hidden) {
-                return None;
-            }
-            // 심볼릭 링크는 가리키는 대상의 종류를 따릅니다.
-            let metadata = fs::metadata(entry.path()).ok()?;
-            (metadata.is_file() || metadata.is_dir()).then(|| {
-                let hit = Hit {
-                    path: entry.path(),
-                    is_dir: metadata.is_dir(),
-                };
-                ((Reverse(name == prefix), name), hit)
-            })
-        })
-        .collect();
+    let mut hits = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        if stop.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let entry = entry?;
+        let name = fold(&entry.file_name().to_string_lossy());
+        if !name.starts_with(&prefix) || (name.starts_with('.') && !show_hidden) {
+            continue;
+        }
+        let path = entry.path();
+        // 심볼릭 링크는 가리키는 대상의 종류를 따릅니다.
+        let Ok(metadata) = fs::metadata(&path) else {
+            continue;
+        };
+        if metadata.is_file() || metadata.is_dir() {
+            let hit = Hit {
+                path,
+                is_dir: metadata.is_dir(),
+            };
+            hits.push(((Reverse(name == prefix), name), hit));
+        }
+    }
     hits.sort_by(|a, b| a.0.cmp(&b.0));
-    hits.into_iter()
+    Ok(hits
+        .into_iter()
         .map(|(_, hit)| hit)
         .take(MAX_RESULTS)
-        .collect()
+        .collect())
 }
 
 /// Spotlight에 넘길 `LIKE` 패턴들. 결과는 모든 패턴에 맞아야 합니다.
@@ -368,7 +376,7 @@ mod tests {
             let Input::Path { path, in_folder } = parse(input, None) else {
                 panic!("경로 입력이어야 합니다");
             };
-            names(&complete_path(&path, in_folder, fold))
+            names(&complete_path(&path, in_folder, fold, &AtomicBool::new(false)).unwrap())
         };
         let root = folder.0.to_string_lossy();
         assert_eq!(complete(&format!("{root}/Notes.md")), ["Notes.md"]);
@@ -383,7 +391,30 @@ mod tests {
             ["notebook.txt", "notes/", "Notes.md", "other"]
         );
         assert_eq!(complete(&format!("{root}/.h")), [".hidden"]);
-        assert!(complete(&format!("{root}/missing/")).is_empty());
+        assert!(complete(&format!("{root}/missing")).is_empty());
+    }
+
+    #[test]
+    fn distinguishes_unavailable_folders_from_empty_ones() {
+        let folder = Folder::new(&[], &[]);
+        let stop = AtomicBool::new(false);
+        assert!(complete_path(&folder.0, true, fold, &stop)
+            .unwrap()
+            .is_empty());
+        let error = complete_path(&folder.0.join("missing"), true, fold, &stop).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_superseded_search_stops_enumerating_the_folder() {
+        let folder = Folder::new(&["one", "two", "three"], &[]);
+        let stop = AtomicBool::new(false);
+        let cancel = |name: &str| {
+            assert!(!stop.swap(true, Ordering::Relaxed));
+            fold(name)
+        };
+        let error = complete_path(&folder.0, true, cancel, &stop).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
 
     #[test]

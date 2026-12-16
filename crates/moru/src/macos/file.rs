@@ -21,6 +21,27 @@ pub(super) enum Mode {
     Hex,
 }
 
+impl Mode {
+    pub const ALL: [Self; 3] = [Self::Preview, Self::Text, Self::Hex];
+
+    pub fn title(self) -> &'static str {
+        let s = strings();
+        match self {
+            Self::Preview => s.mode_preview,
+            Self::Text => s.mode_text,
+            Self::Hex => s.mode_hex,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Preview => "1",
+            Self::Text => "2",
+            Self::Hex => "3",
+        }
+    }
+}
+
 pub(super) enum Rendered {
     Markdown(String),
     Data(Kind, String),

@@ -112,6 +112,34 @@ fn hex_keeps_offsets_padding_and_printable_characters() {
 }
 
 #[test]
+fn hex_column_ranges_follow_the_formatted_output() {
+    for (bytes, expected) in [
+        (&b""[..], vec![]),
+        (&b" "[..], vec![("FFFFFFF0", " ")]),
+        (
+            &b"0123456789ABCDEF"[..],
+            vec![("FFFFFFF0", "0123456789ABCDEF")],
+        ),
+        (
+            &b"0123456789ABCDEF\0"[..],
+            vec![("FFFFFFF0", "0123456789ABCDEF"), ("100000000", ".")],
+        ),
+    ] {
+        let mut columns = Vec::new();
+        let output = moru_reader::format_hex_with_ranges(bytes, 0xffff_fff0, |address, ascii| {
+            columns.push((address, ascii));
+        });
+        assert_eq!(output, format_hex(bytes, 0xffff_fff0));
+        assert!(output.is_ascii());
+        let shown: Vec<_> = columns
+            .into_iter()
+            .map(|(a, b)| (&output[a], &output[b]))
+            .collect();
+        assert_eq!(shown, expected);
+    }
+}
+
+#[test]
 fn empty_exact_pages_and_invalid_indices() {
     for bytes in [vec![], vec![b'x'; PAGE_BYTES]] {
         let sample = Sample::new(&bytes);

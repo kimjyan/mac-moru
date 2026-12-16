@@ -9,13 +9,13 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationDelegate, NSBox, NSBoxType,
-    NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags,
-    NSFont, NSImage, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
-    NSLineBreakMode, NSModalResponseOK, NSOpenPanel, NSProgressIndicator, NSProgressIndicatorStyle,
-    NSSavePanel, NSScrollView, NSStackView, NSTableCellView, NSTableColumn, NSTableView,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle, NSTextField,
-    NSUserInterfaceLayoutOrientation, NSView, NSWindow,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationDelegate,
+    NSBox, NSBoxType, NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSEvent,
+    NSEventModifierFlags, NSFont, NSImage, NSImageView, NSLayoutAttribute,
+    NSLayoutConstraintOrientation, NSLineBreakMode, NSModalResponseOK, NSOpenPanel,
+    NSProgressIndicator, NSProgressIndicatorStyle, NSSavePanel, NSScrollView, NSStackView,
+    NSTableCellView, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewStyle, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSWindow,
 };
 use objc2_foundation::{
     ns_string, NSArray, NSByteCountFormatter, NSByteCountFormatterCountStyle, NSIndexSet,
@@ -66,6 +66,7 @@ struct Views {
     show_terminal: Retained<NSButton>,
     path: Retained<NSTextField>,
     table: Retained<NSTableView>,
+    empty: Retained<NSStackView>,
     status: Retained<NSTextField>,
     spinner: Retained<NSProgressIndicator>,
     /// 작업 중에는 끄는 버튼.
@@ -277,9 +278,13 @@ impl FilesSidebar {
         }
     }
 
+    pub fn has_host(&self) -> bool {
+        self.ivars().host.borrow().is_some()
+    }
+
     /// 연결은 둔 채 파일 목록만 접거나 폅니다. 접속한 서버가 없으면 아무것도 하지 않습니다.
     pub fn toggle(&self) {
-        if self.host().is_none() {
+        if !self.has_host() {
             return;
         }
         let views = self.views();
@@ -332,6 +337,7 @@ impl FilesSidebar {
         let state = self.ivars();
         state.generation.set(state.generation.get() + 1);
         let views = self.views();
+        views.empty.setHidden(true);
         views
             .destination
             .setStringValue(&NSString::from_str(&summary(&host)));
@@ -554,11 +560,8 @@ impl FilesSidebar {
         *self.ivars().path.borrow_mut() = listing.path;
         let empty = listing.entries.is_empty();
         self.show_entries(listing.entries);
-        if empty {
-            views
-                .status
-                .setStringValue(&NSString::from_str(strings().files_empty));
-        } else {
+        views.empty.setHidden(!empty);
+        if !empty {
             let index = index.unwrap_or(0);
             views.table.selectRowIndexes_byExtendingSelection(
                 &NSIndexSet::indexSetWithIndex(index),
@@ -886,6 +889,7 @@ impl FilesSidebar {
             label
         };
         let dot = on_bar_label(&NSColor::secondaryLabelColor());
+        dot.setAccessibilityElement(false);
         dot.setStringValue(ns_string!("●"));
         let connection = on_bar_label(&NSColor::labelColor());
         let destination = on_bar_label(&NSColor::secondaryLabelColor());
@@ -911,6 +915,7 @@ impl FilesSidebar {
         let location = row(&[&up, &path, &spacer(), &refresh]);
 
         let table = FileTable::new(mtm);
+        table.setAccessibilityLabel(Some(&NSString::from_str(s.remote_files)));
         let column =
             NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("file"));
         table.addTableColumn(&column);
@@ -1026,6 +1031,7 @@ impl FilesSidebar {
             constraint.setActive(true);
         }
 
+        let empty = super::window::empty_notice(&body, &scroll, "folder", s.files_empty);
         Views {
             window,
             sidebar,
@@ -1037,6 +1043,7 @@ impl FilesSidebar {
             show_terminal,
             path,
             table: Retained::into_super(table),
+            empty,
             status,
             spinner,
             always: vec![up, refresh, upload, folder],

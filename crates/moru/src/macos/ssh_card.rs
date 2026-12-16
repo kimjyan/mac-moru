@@ -6,7 +6,7 @@ use super::strings::strings;
 use objc2::rc::Retained;
 use objc2::{sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBox, NSBoxType, NSButton, NSColor, NSControlSize, NSFont, NSLayoutAttribute,
+    NSAccessibility, NSBox, NSBoxType, NSButton, NSColor, NSControlSize, NSFont, NSLayoutAttribute,
     NSLayoutConstraintOrientation, NSLineBreakMode, NSStackView, NSTextField, NSTitlePosition,
     NSUserInterfaceLayoutOrientation, NSView,
 };
@@ -39,6 +39,7 @@ pub(super) fn make(
         .flat_map(char::to_uppercase)
         .collect();
     let letter = NSTextField::labelWithString(&NSString::from_str(&initial), mtm);
+    letter.setAccessibilityElement(false);
     letter.setFont(Some(&NSFont::boldSystemFontOfSize(15.0)));
     paint(&background, &circle, &letter, selected);
     for view in [&background as &NSView, &circle, &letter] {
@@ -79,7 +80,8 @@ pub(super) fn make(
         let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
         label.setFont(Some(&NSFont::systemFontOfSize(size)));
         label.setTextColor(Some(color));
-        label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        label.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        label.setToolTip(Some(&NSString::from_str(text)));
         // 긴 글은 창을 넓히지 않고 잘립니다.
         label.setContentCompressionResistancePriority_forOrientation(
             250.0,
@@ -96,14 +98,15 @@ pub(super) fn make(
     };
 
     let name = label(host.title(), 14.0, &NSColor::labelColor());
-    let address = label(&host.destination(), 11.0, &NSColor::secondaryLabelColor());
+    name.setFont(Some(&NSFont::systemFontOfSize_weight(14.0, 0.23)));
+    let address = label(&host.destination(), 12.0, &NSColor::secondaryLabelColor());
     // 이름 없이 주소만 등록한 항목은 같은 글을 두 번 보이지 않습니다.
     address.setHidden(host.title() == host.destination());
     let summary = column(&[&name, &address], 2.0);
     let last = label(
         &last_used_text(host.last_used),
         11.0,
-        &NSColor::tertiaryLabelColor(),
+        &NSColor::secondaryLabelColor(),
     );
     let (symbol, hint) = if expanded {
         ("chevron.down", s.ssh_collapse)
@@ -243,15 +246,17 @@ pub(super) fn highlight(card: &NSView, selected: bool) {
 
 fn paint(background: &NSBox, circle: &NSBox, letter: &NSTextField, selected: bool) {
     let accent = NSColor::controlAccentColor();
-    let tint = accent.colorWithAlphaComponent(0.18);
+    let tint = accent.colorWithAlphaComponent(0.12);
+    background.setBorderColor(&accent);
+    background.setBorderWidth(if selected { 1.5 } else { 0.0 });
     if selected {
         background.setFillColor(&tint);
-        circle.setFillColor(&accent);
-        letter.setTextColor(Some(&NSColor::whiteColor()));
+        circle.setFillColor(&NSColor::labelColor());
+        letter.setTextColor(Some(&NSColor::textBackgroundColor()));
     } else {
-        background.setFillColor(&NSColor::quaternaryLabelColor());
+        background.setFillColor(&NSColor::labelColor().colorWithAlphaComponent(0.045));
         circle.setFillColor(&tint);
-        letter.setTextColor(Some(&accent));
+        letter.setTextColor(Some(&NSColor::labelColor()));
     }
 }
 
@@ -322,6 +327,10 @@ fn borderless(
 ) -> Retained<NSButton> {
     let button = symbol_button(target, mtm, symbol, hint, action);
     button.setBordered(false);
+    button
+        .heightAnchor()
+        .constraintEqualToConstant(26.0)
+        .setActive(true);
     button
         .widthAnchor()
         .constraintEqualToConstant(26.0)
