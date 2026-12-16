@@ -240,25 +240,74 @@ impl OpenFile {
         forward: bool,
         ignore_case: bool,
     ) -> io::Result<Option<u64>> {
-        let search = (query.to_owned(), ignore_case);
+        let needle = self.encoding.unwrap_or(Encoding::Utf8).encode(query);
+        self.find_needle(query, &needle, forward, ignore_case)
+    }
+
+    /// `find` for raw bytes; `key` tells one search from the next.
+    fn find_needle(
+        &mut self,
+        key: &str,
+        needle: &[u8],
+        forward: bool,
+        ignore_case: bool,
+    ) -> io::Result<Option<u64>> {
+        let search = (key.to_owned(), ignore_case);
         let page = self.page.offset()..self.page.offset() + self.page.bytes().len() as u64;
         if search != self.last_search || !self.last_match.is_some_and(|at| page.contains(&at)) {
             self.last_match = None;
         }
         self.last_search = search;
-        let needle = self.encoding.unwrap_or(Encoding::Utf8).encode(query);
         let from = match (self.last_match, forward) {
             (Some(at), true) => at + 1,
             (Some(at), false) => at,
             (None, true) => page.start,
             (None, false) => page.end,
         };
-        let Some(at) = self.document.find(&needle, from, forward, ignore_case)? else {
+        let Some(at) = self.document.find(needle, from, forward, ignore_case)? else {
             return Ok(None);
         };
         self.go_to(at / PAGE_BYTES as u64 + 1)?;
         self.last_match = Some(at);
         Ok(Some(at))
+    }
+
+    /// `find` as the view in front reads it: in the hex view a query of hex digits (`FF D8 FF`)
+    /// means those bytes. Returns the match's offset and its length in bytes.
+    pub fn find_in_view(
+        &mut self,
+        query: &str,
+        forward: bool,
+        hex: bool,
+    ) -> io::Result<Option<(u64, usize)>> {
+        if let Some(bytes) = moru_reader::parse_hex_bytes(query).filter(|_| hex) {
+            let found = self.find_needle(query, &bytes, forward, false)?;
+            return Ok(found.map(|at| (at, bytes.len())));
+        }
+        // The find bar ignores case by default, so ⌘G does too.
+        let len = self.encoding.unwrap_or(Encoding::Utf8).encode(query).len();
+        Ok(self.find(query, forward, true)?.map(|at| (at, len)))
+    }
+
+    /// The bytes from file offset `at` to the end of the current page, read as numbers and text,
+    /// one "type: value" line each; `None` when `at` is not on the page.
+    pub fn interpret_at(&self, at: u64) -> Option<String> {
+        let start = usize::try_from(at.checked_sub(self.page.offset())?).ok()?;
+        let bytes = self.page.bytes().get(start..).filter(|b| !b.is_empty())?;
+        let lines: Vec<String> = moru_reader::interpret_bytes(bytes)
+            .into_iter()
+            .map(|(label, value)| format!("{label}: {value}"))
+            .collect();
+        Some(lines.join("\n"))
+    }
+
+    /// Moves to the page holding byte `offset`; `false` past the end of the file.
+    pub fn go_to_offset(&mut self, offset: u64) -> io::Result<bool> {
+        if offset >= self.byte_len() {
+            return Ok(false);
+        }
+        self.go_to(offset / PAGE_BYTES as u64 + 1)?;
+        Ok(true)
     }
 
     pub fn byte_len(&self) -> u64 {
@@ -562,5 +611,61 @@ mod tests {
             assert!(file.rendered.is_none(), "{name}");
             std::fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[test]
+    fn goes_to_the_page_holding_an_offset() {
+        let (mut file, path) = open_bytes("offset.bin", &vec![0u8; 3 * moru_reader::PAGE_BYTES]);
+        assert!(file
+            .go_to_offset(moru_reader::PAGE_BYTES as u64 + 1)
+            .unwrap());
+        assert_eq!(file.page_number(), 2);
+        assert!(!file
+            .go_to_offset(3 * moru_reader::PAGE_BYTES as u64)
+            .unwrap());
+        assert_eq!(file.page_number(), 2);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn finds_a_hex_pattern_as_bytes_in_the_hex_view() {
+        let mut bytes = vec![0u8; 3 * moru_reader::PAGE_BYTES];
+        let at = 2 * moru_reader::PAGE_BYTES + 5;
+        bytes[at..at + 3].copy_from_slice(&[0xff, 0xd8, 0xff]);
+        let (mut file, path) = open_bytes("pattern.bin", &bytes);
+        assert_eq!(
+            file.find_in_view("FF D8 FF", true, true).unwrap(),
+            Some((at as u64, 3))
+        );
+        assert_eq!(file.page_number(), 3);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn finds_hex_digits_as_text_outside_the_hex_view() {
+        let (mut file, path) = open_bytes("digits.txt", b"say ff d8 here");
+        assert_eq!(
+            file.find_in_view("FF D8", true, false).unwrap(),
+            Some((4, 5))
+        );
+        let (mut file, path2) = open_bytes("digits2.txt", b"say ff d8 here");
+        assert_eq!(file.find_in_view("FF D8", true, true).unwrap(), None);
+        assert_eq!(
+            file.find_in_view("here", true, true).unwrap(),
+            Some((10, 4))
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&path2).unwrap();
+    }
+
+    #[test]
+    fn interprets_the_bytes_from_an_offset_to_the_page_end() {
+        let (file, path) = open_bytes("interpret.bin", b"\x00\x41");
+        assert_eq!(
+            file.interpret_at(1).as_deref(),
+            Some("u8: 65\ni8: 65\nUTF-8: A")
+        );
+        assert_eq!(file.interpret_at(2), None);
+        std::fs::remove_file(&path).unwrap();
     }
 }

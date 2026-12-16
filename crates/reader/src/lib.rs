@@ -9,7 +9,9 @@ mod zip;
 
 pub use cfb::cfb_stream;
 pub use document::{Document, Page, PAGE_BYTES};
-pub use hex::format_hex;
+pub use hex::{
+    format_hex, hex_byte_at, hex_selection, interpret_bytes, parse_hex_bytes, parse_offset,
+};
 pub use hwp::{hwp_preview, hwpx_body_text, hwpx_text};
 pub use text::Encoding;
 pub use zip::{zip_entries, zip_read, ZipEntry};

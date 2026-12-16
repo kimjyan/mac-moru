@@ -223,6 +223,7 @@ pub(super) fn install(app: &NSApplication, delegate: &Delegate) {
         (s.line_numbers, sel!(toggleLineNumbers:), ""),
         (s.wrap_lines, sel!(toggleWrap:), ""),
         (s.go_to_line, sel!(goToLine:), "l"),
+        (s.show_bytes, sel!(showBytes:), "b"),
         (s.split_pane, sel!(splitPane:), "\\"),
         (s.close_pane, sel!(closePane:), "|"),
     ] {

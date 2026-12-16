@@ -10,7 +10,7 @@ use super::window::{
 };
 use super::Delegate;
 use block2::RcBlock;
-use moru_reader::format_hex;
+use moru_reader::{format_hex, hex_byte_at, hex_selection};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{sel, AllocAnyThread, MainThreadOnly, Message};
@@ -368,6 +368,23 @@ impl Pane {
             start,
             query.encode_utf16().count().min(total - start),
         ));
+    }
+
+    /// Selects bytes `at..at + len` of the file in the hex view, up to the end of the page.
+    pub fn select_bytes(&self, file: &OpenFile, at: u64, len: usize) {
+        let shown = file.page.bytes().len();
+        if let Some((start, chars)) = hex_selection(file.page.offset(), shown, at, len) {
+            self.flash(NSRange::new(start, chars));
+        }
+    }
+
+    /// The file offset of the byte under the start of the hex view's selection.
+    pub fn selected_byte(&self, file: &OpenFile) -> Option<u64> {
+        if self.mode() != Mode::Hex {
+            return None;
+        }
+        let at = self.text.selectedRange().location;
+        hex_byte_at(file.page.offset(), file.page.bytes().len(), at)
     }
 
     fn flash(&self, range: NSRange) {
