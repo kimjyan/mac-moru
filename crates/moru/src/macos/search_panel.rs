@@ -2,22 +2,25 @@
 use super::search::{self, Hit, Input};
 use super::strings::strings;
 use super::Delegate;
-use dispatch2::{run_on_main, MainThreadBound};
-use objc2::rc::{Retained, Weak};
+use dispatch2::{
+    run_on_main, DispatchQueue, DispatchQueueGlobalPriority, GlobalQueueIdentifier, MainThreadBound,
+};
+use objc2::rc::{autoreleasepool, Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSControl, NSControlTextEditingDelegate,
-    NSEvent, NSEventModifierFlags, NSFocusRingType, NSFont, NSImage, NSImageSymbolConfiguration,
-    NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation,
-    NSLineBreakMode, NSPanel, NSScreen, NSScrollView, NSStackView, NSTableColumn, NSTableView,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle, NSTextField, NSTextFieldDelegate,
-    NSTextView, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-    NSVisualEffectView, NSWindowButton, NSWindowDelegate, NSWindowStyleMask,
-    NSWindowTitleVisibility, NSWorkspace,
+    NSAccessibility, NSApplication, NSBackingStoreType, NSBox, NSBoxType, NSButton,
+    NSCellImagePosition, NSColor, NSControl, NSControlTextEditingDelegate, NSEvent,
+    NSEventModifierFlags, NSFocusRingType, NSFont, NSImage, NSImageScaling,
+    NSImageSymbolConfiguration, NSImageView, NSLayoutConstraint, NSLayoutConstraintOrientation,
+    NSLineBreakMode, NSModalResponseOK, NSOpenPanel, NSPanel, NSScreen, NSScrollView,
+    NSTableCellView, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewStyle, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowButton, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_foundation::{
-    ns_string, NSArray, NSEdgeInsets, NSIndexSet, NSInteger, NSMetadataItem, NSMetadataItemPathKey,
+    ns_string, NSArray, NSIndexSet, NSInteger, NSMetadataItem, NSMetadataItemPathKey,
     NSMetadataQuery, NSMetadataQueryDidFinishGatheringNotification,
     NSMetadataQueryGatheringProgressNotification, NSMetadataQueryLocalComputerScope,
     NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSPredicate,
@@ -25,19 +28,21 @@ use objc2_foundation::{
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// 순위를 매길 Spotlight 결과의 상한. 짧은 검색어가 디스크 전체를 훑지 않게 합니다.
 const MAX_CANDIDATES: usize = 20_000;
-const ROW_HEIGHT: f64 = 28.0;
-const ICON_SIZE: f64 = 16.0;
+const ROW_HEIGHT: f64 = 48.0;
+const ICON_SIZE: f64 = 32.0;
 const PANEL_WIDTH: f64 = 680.0;
 /// 검색창 한 줄의 높이. 입력이 없으면 패널이 이 높이로 접힙니다.
-const HEADER_HEIGHT: f64 = 48.0;
+const HEADER_HEIGHT: f64 = 56.0;
 /// 한 번에 보여 줄 결과 줄 수. 더 많으면 스크롤합니다.
-const VISIBLE_ROWS: usize = 9;
+const VISIBLE_ROWS: usize = 7;
 /// Inset 스타일 표가 위아래에 두는 여백.
 const LIST_PADDING: f64 = 10.0;
-const STATUS_HEIGHT: f64 = 30.0;
+const STATUS_HEIGHT: f64 = 36.0;
 
 /// 패널의 뷰. 생성 직후 한 번 채웁니다.
 struct Views {
@@ -48,6 +53,7 @@ struct Views {
     list_height: Retained<NSLayoutConstraint>,
     table: Retained<NSTableView>,
     status: Retained<NSTextField>,
+    shortcuts: Retained<NSTextField>,
 }
 
 pub(super) struct SearchState {
@@ -56,9 +62,8 @@ pub(super) struct SearchState {
     hits: RefCell<Vec<Hit>>,
     /// 진행 중인 Spotlight 검색과 그 검색어(접은 형태).
     query: RefCell<Option<(Retained<NSMetadataQuery>, String)>>,
+    path_search: RefCell<Option<Arc<AtomicBool>>>,
     gathering: Cell<bool>,
-    /// 이번 실행에서 보호 폴더 접근 권한을 이미 요청했는지.
-    asked_access: Cell<bool>,
 }
 
 define_class!(
@@ -79,28 +84,23 @@ define_class!(
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn command(&self, _: &NSControl, _: &NSTextView, command: Sel) -> bool {
             // `return` 대신 값으로 끝내야 합니다. 이 메서드 본문은 Objective-C BOOL을 돌려주는 함수로 감싸집니다.
-            let handled = [
-                sel!(moveDown:),
-                sel!(moveUp:),
-                sel!(insertNewline:),
-                sel!(insertTab:),
-                sel!(cancelOperation:),
-            ]
-            .contains(&command);
-            if command == sel!(moveDown:) {
-                self.move_selection(1);
-            } else if command == sel!(moveUp:) {
-                self.move_selection(-1);
+            if command == sel!(moveDown:) || command == sel!(moveUp:) {
+                self.move_selection(if command == sel!(moveDown:) { 1 } else { -1 });
+                true
             } else if command == sel!(insertNewline:) {
                 let reveal = NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Command);
                 self.activate(self.selected(), reveal);
-            } else if command == sel!(insertTab:) {
+                true
+            } else if command == sel!(insertTab:) && self.selected().is_some() {
                 self.complete_selected();
+                true
             } else if command == sel!(cancelOperation:) {
                 self.views().panel.orderOut(None);
                 self.stop_query();
+                true
+            } else {
+                false
             }
-            handled
         }
     }
 
@@ -110,6 +110,12 @@ define_class!(
         /// Spotlight처럼 다른 곳을 누르면 닫힙니다.
         #[unsafe(method(windowDidResignKey:))]
         fn resigned_key(&self, _: &NSNotification) {
+            // A system folder permission dialog can temporarily deactivate the app.
+            if self.ivars().path_search.borrow().is_some()
+                && !NSApplication::sharedApplication(self.mtm()).isActive()
+            {
+                return;
+            }
             self.views().panel.orderOut(None);
             self.stop_query();
         }
@@ -166,6 +172,27 @@ define_class!(
             }
         }
 
+        #[unsafe(method(chooseSearchFolder:))]
+        fn choose_folder(&self, _: Option<&AnyObject>) {
+            self.stop_query();
+            self.views().panel.orderOut(None);
+            let dialog = NSOpenPanel::openPanel(self.mtm());
+            dialog.setCanChooseFiles(false);
+            dialog.setCanChooseDirectories(true);
+            dialog.setCanCreateDirectories(false);
+            dialog.setAllowsMultipleSelection(false);
+            let path = (dialog.runModal() == NSModalResponseOK)
+                .then(|| dialog.URL()?.to_file_path()).flatten();
+            if let Some(path) = path {
+                let input = path_input(&path, true);
+                self.views().field.setStringValue(&NSString::from_str(&input));
+                self.show();
+                self.place_caret_at_end();
+            } else {
+                self.show();
+            }
+        }
+
         /// 결과를 두 번 클릭했을 때.
         #[unsafe(method(openClicked:))]
         fn open_clicked(&self, _: Option<&AnyObject>) {
@@ -183,8 +210,8 @@ impl SearchPanel {
             views: OnceCell::new(),
             hits: RefCell::default(),
             query: RefCell::default(),
+            path_search: RefCell::default(),
             gathering: Cell::new(false),
-            asked_access: Cell::new(false),
         };
         // NSObject's designated initializer takes no arguments.
         let this: Retained<Self> =
@@ -202,7 +229,9 @@ impl SearchPanel {
                 NSPanel::alloc(mtm),
                 NSRect::new(NSPoint::ZERO, NSSize::new(PANEL_WIDTH, HEADER_HEIGHT)),
                 // 제목 막대를 투명하게 덮어 둥근 모서리와 그림자만 남깁니다.
-                NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView,
+                NSWindowStyleMask::Titled
+                    | NSWindowStyleMask::Closable
+                    | NSWindowStyleMask::FullSizeContentView,
                 NSBackingStoreType::Buffered,
                 false,
             );
@@ -245,13 +274,16 @@ impl SearchPanel {
             .as_deref(),
         );
         glass.setSymbolConfiguration(Some(
-            &NSImageSymbolConfiguration::configurationWithPointSize_weight(17.0, 0.0),
+            &NSImageSymbolConfiguration::configurationWithPointSize_weight(19.0, 0.0),
         ));
         glass.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        glass.setAccessibilityElement(false);
 
         let field = NSTextField::textFieldWithString(ns_string!(""), mtm);
         field.setPlaceholderString(Some(&NSString::from_str(s.find_placeholder)));
-        field.setFont(Some(&NSFont::systemFontOfSize_weight(20.0, -0.4)));
+        field.setAccessibilityLabel(Some(&NSString::from_str(s.find_title)));
+        field.setAccessibilityHelp(Some(&NSString::from_str(s.search_shortcuts)));
+        field.setFont(Some(&NSFont::systemFontOfSize(20.0)));
         field.setBezeled(false);
         field.setBordered(false);
         field.setDrawsBackground(false);
@@ -261,6 +293,33 @@ impl SearchPanel {
         // This object outlives the panel's controls.
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(self))) };
 
+        let hint = NSString::from_str(s.choose_folder);
+        let folder = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &hint,
+                Some(self),
+                Some(sel!(chooseSearchFolder:)),
+                mtm,
+            )
+        };
+        folder.setImage(
+            NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("folder"), None)
+                .as_deref(),
+        );
+        folder.setImagePosition(NSCellImagePosition::ImageLeading);
+        folder.setContentCompressionResistancePriority_forOrientation(
+            800.0,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
+        folder.setAccessibilityLabel(Some(&hint));
+        folder.setKeyEquivalent(ns_string!("o"));
+        folder.setKeyEquivalentModifierMask(
+            NSEventModifierFlags::Option | NSEventModifierFlags::Command,
+        );
+        folder.setToolTip(Some(&NSString::from_str(&format!(
+            "{}  (⌥⌘O)",
+            s.choose_folder
+        ))));
         let separator = NSBox::new(mtm);
         separator.setBoxType(NSBoxType::Separator);
 
@@ -269,9 +328,10 @@ impl SearchPanel {
             NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("result"));
         table.addTableColumn(&column);
         table.setHeaderView(None);
+        table.setStyle(NSTableViewStyle::Inset);
         table.setRowHeight(ROW_HEIGHT);
         table.setIntercellSpacing(NSSize::new(0.0, 0.0));
-        table.setStyle(NSTableViewStyle::Inset);
+        table.setAccessibilityLabel(Some(&NSString::from_str(s.search_results)));
         table.setBackgroundColor(&NSColor::clearColor());
         // This object outlives the table and implements the single-sender openClicked: action.
         unsafe {
@@ -286,11 +346,28 @@ impl SearchPanel {
         scroll.setDrawsBackground(false);
 
         let status = NSTextField::labelWithString(ns_string!(""), mtm);
-        status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        status.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+            12.0, 0.0,
+        )));
         status.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        status.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        let shortcuts = NSTextField::labelWithString(&NSString::from_str(s.search_shortcuts), mtm);
+        shortcuts.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        shortcuts.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        shortcuts.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        shortcuts.setContentCompressionResistancePriority_forOrientation(
+            250.0,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
 
-        for view in [&*glass as &NSView, &field, &separator, &scroll, &status] {
+        for view in [
+            &*glass as &NSView,
+            &field,
+            &folder,
+            &separator,
+            &scroll,
+            &status,
+            &shortcuts,
+        ] {
             view.setTranslatesAutoresizingMaskIntoConstraints(false);
             root.addSubview(view);
         }
@@ -302,13 +379,19 @@ impl SearchPanel {
         pin(glass
             .centerYAnchor()
             .constraintEqualToAnchor_constant(&root.topAnchor(), HEADER_HEIGHT / 2.0));
-        pin(glass.widthAnchor().constraintEqualToConstant(20.0));
+        pin(glass.widthAnchor().constraintEqualToConstant(24.0));
         pin(field
             .leadingAnchor()
             .constraintEqualToAnchor_constant(&glass.trailingAnchor(), 10.0));
         pin(field
             .trailingAnchor()
-            .constraintEqualToAnchor_constant(&root.trailingAnchor(), -18.0));
+            .constraintEqualToAnchor_constant(&folder.leadingAnchor(), -12.0));
+        pin(folder
+            .centerYAnchor()
+            .constraintEqualToAnchor(&glass.centerYAnchor()));
+        pin(folder
+            .trailingAnchor()
+            .constraintEqualToAnchor_constant(&root.trailingAnchor(), -14.0));
         pin(field
             .centerYAnchor()
             .constraintEqualToAnchor(&glass.centerYAnchor()));
@@ -333,11 +416,17 @@ impl SearchPanel {
             .leadingAnchor()
             .constraintEqualToAnchor_constant(&root.leadingAnchor(), 18.0));
         pin(status
-            .trailingAnchor()
-            .constraintEqualToAnchor_constant(&root.trailingAnchor(), -18.0));
-        pin(status
             .centerYAnchor()
             .constraintEqualToAnchor_constant(&scroll.bottomAnchor(), STATUS_HEIGHT / 2.0));
+        pin(shortcuts
+            .leadingAnchor()
+            .constraintGreaterThanOrEqualToAnchor_constant(&status.trailingAnchor(), 12.0));
+        pin(shortcuts
+            .trailingAnchor()
+            .constraintEqualToAnchor_constant(&root.trailingAnchor(), -18.0));
+        pin(shortcuts
+            .centerYAnchor()
+            .constraintEqualToAnchor(&status.centerYAnchor()));
 
         Views {
             panel,
@@ -347,6 +436,7 @@ impl SearchPanel {
             list_height,
             table,
             status,
+            shortcuts,
         }
     }
 
@@ -354,40 +444,19 @@ impl SearchPanel {
         self.ivars().views.get().expect("패널은 생성할 때 만듭니다")
     }
 
-    /// 실행 후 처음 열 때는 보호 폴더 접근 권한부터 요청하고, 답을 받은 뒤 패널을 띄웁니다.
-    /// macOS 확인 창이 뜨면 패널이 포커스를 잃고 닫히기 때문입니다.
     pub fn show(&self) {
-        if self.ivars().asked_access.replace(true) {
-            self.present();
-            return;
-        }
-        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-            self.present();
-            return;
-        };
-        let panel = MainThreadBound::new(Weak::from(self), self.mtm());
-        std::thread::spawn(move || {
-            request_folder_access(&home);
-            run_on_main(move |mtm| {
-                if let Some(panel) = panel.get(mtm).load() {
-                    panel.present();
-                }
-            });
-        });
-    }
-
-    fn present(&self) {
         let views = self.views();
         if !views.panel.isVisible() {
             // Spotlight처럼 화면 위쪽 가운데에 띄웁니다. 결과가 늘어나도 위쪽 가장자리는 그대로입니다.
             let screen = NSScreen::mainScreen(self.mtm()).map(|screen| screen.visibleFrame());
             if let Some(area) = screen {
                 let top = area.origin.y + area.size.height * 0.78;
-                let x = area.origin.x + (area.size.width - PANEL_WIDTH) / 2.0;
+                let width = PANEL_WIDTH.min(area.size.width - 32.0);
+                let x = area.origin.x + (area.size.width - width) / 2.0;
                 views.panel.setFrame_display(
                     NSRect::new(
                         NSPoint::new(x, top - HEADER_HEIGHT),
-                        NSSize::new(PANEL_WIDTH, HEADER_HEIGHT),
+                        NSSize::new(width, HEADER_HEIGHT),
                     ),
                     false,
                 );
@@ -412,11 +481,49 @@ impl SearchPanel {
                 self.views().table.reloadData();
                 self.resize();
             }
-            Input::Path { path, in_folder } => {
-                self.show_hits(search::complete_path(&path, in_folder, fold));
-            }
+            Input::Path { path, in_folder } => self.start_path_search(path, in_folder),
             Input::Name(name) => self.start_query(fold(&name)),
         }
+    }
+
+    fn show_progress(&self) {
+        self.views().table.setEnabled(false);
+        self.views().table.setAlphaValue(0.45);
+        self.ivars().gathering.set(true);
+        self.resize();
+    }
+
+    fn start_path_search(&self, path: PathBuf, in_folder: bool) {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.ivars().path_search.replace(Some(stop.clone()));
+        self.show_progress();
+        let panel = MainThreadBound::new(Weak::from(self), self.mtm());
+        let queue = DispatchQueue::global_queue(GlobalQueueIdentifier::Priority(
+            DispatchQueueGlobalPriority::Default,
+        ));
+        queue.exec_async(move || {
+            let result = autoreleasepool(|_| search::complete_path(&path, in_folder, fold, &stop));
+            run_on_main(move |mtm| {
+                let Some(panel) = panel.get(mtm).load() else {
+                    return;
+                };
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                panel.ivars().path_search.take();
+                panel.ivars().gathering.set(false);
+                match result {
+                    Ok(hits) => panel.show_hits(hits),
+                    Err(_) => {
+                        panel.show_hits(Vec::new());
+                        panel
+                            .views()
+                            .status
+                            .setStringValue(&NSString::from_str(strings().folder_unavailable));
+                    }
+                }
+            });
+        });
     }
 
     fn start_query(&self, text: String) {
@@ -440,8 +547,7 @@ impl SearchPanel {
         let started = query.startQuery();
         *self.ivars().query.borrow_mut() = Some((query, text));
         if started {
-            // 새 결과가 올 때까지 이전 결과를 그대로 두어 입력할 때마다 깜빡이지 않게 합니다.
-            self.ivars().gathering.set(true);
+            self.show_progress();
         } else {
             // 알림 구독을 정리합니다.
             self.stop_query();
@@ -450,6 +556,10 @@ impl SearchPanel {
     }
 
     fn stop_query(&self) {
+        self.ivars().gathering.set(false);
+        if let Some(stop) = self.ivars().path_search.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
         let Some((query, _)) = self.ivars().query.borrow_mut().take() else {
             return;
         };
@@ -462,25 +572,23 @@ impl SearchPanel {
                 Some(&query),
             );
         }
-        self.ivars().gathering.set(false);
     }
 
     fn show_hits(&self, hits: Vec<Hit>) {
-        let s = strings();
         let views = self.views();
-        // 결과가 있으면 목록만 보여 주고, 없을 때만 상태 문구를 띄웁니다.
-        let status = match (hits.len(), self.ivars().gathering.get()) {
-            (0, true) => s.searching,
-            (0, false) => s.no_matches,
-            _ => "",
-        };
-        views.status.setStringValue(&NSString::from_str(status));
+        let selected = self.selected().and_then(|row| {
+            let previous = self.ivars().hits.borrow();
+            let path = &previous.get(row)?.path;
+            hits.iter().position(|hit| &hit.path == path)
+        });
+        views.table.setEnabled(true);
+        views.table.setAlphaValue(1.0);
         let has_hits = !hits.is_empty();
         *self.ivars().hits.borrow_mut() = hits;
         views.table.reloadData();
         self.resize();
         if has_hits {
-            self.select(0);
+            self.select(selected.unwrap_or(0));
         }
     }
 
@@ -489,24 +597,31 @@ impl SearchPanel {
         let views = self.views();
         let rows = self.ivars().hits.borrow().len();
         let expanded = !views.field.stringValue().to_string().trim().is_empty();
-        let list = if rows == 0 {
-            0.0
-        } else {
-            rows.min(VISIBLE_ROWS) as f64 * ROW_HEIGHT + LIST_PADDING
-        };
+        let frame = views.panel.frame();
+        let top = frame.origin.y + frame.size.height;
+        let available = views.panel.screen().map_or(f64::INFINITY, |screen| {
+            top - screen.visibleFrame().origin.y - 16.0
+        });
+        let chrome = HEADER_HEIGHT + 1.0 + STATUS_HEIGHT;
+        let list = list_height(rows, available - chrome);
         views.list_height.setConstant(list);
         views.separator.setHidden(!expanded);
         views.scroll.setHidden(rows == 0);
-        // 결과가 있으면 상태 줄 대신 아래 여백만 조금 둡니다.
-        let footer = if rows == 0 { STATUS_HEIGHT } else { 6.0 };
-        views.status.setHidden(!expanded || rows > 0);
+        let s = strings();
+        let gathering = self.ivars().gathering.get();
+        let status = match (gathering, rows) {
+            (true, _) => s.searching.to_owned(),
+            (false, 0) => s.no_matches.to_owned(),
+            (false, n) => (s.search_count)(n),
+        };
+        views.status.setStringValue(&NSString::from_str(&status));
+        views.status.setHidden(!expanded);
+        views.shortcuts.setHidden(rows == 0 || gathering);
         let height = if expanded {
-            HEADER_HEIGHT + 1.0 + list + footer
+            chrome + list
         } else {
             HEADER_HEIGHT
         };
-        let frame = views.panel.frame();
-        let top = frame.origin.y + frame.size.height;
         views.panel.setFrame_display(
             NSRect::new(
                 NSPoint::new(frame.origin.x, top - height),
@@ -517,7 +632,11 @@ impl SearchPanel {
     }
 
     fn selected(&self) -> Option<usize> {
-        usize::try_from(self.views().table.selectedRow()).ok()
+        let table = &self.views().table;
+        if !table.isEnabled() {
+            return None;
+        }
+        usize::try_from(table.selectedRow()).ok()
     }
 
     fn select(&self, row: usize) {
@@ -551,6 +670,9 @@ impl SearchPanel {
 
     /// Return 또는 두 번 클릭: 파일은 Moru에서 열고(⌘이면 Finder에서 보기), 폴더는 그 안으로 들어갑니다.
     fn activate(&self, row: Option<usize>, reveal: bool) {
+        if !self.views().table.isEnabled() {
+            return;
+        }
         let (path, is_dir) = {
             let hits = self.ivars().hits.borrow();
             let Some(hit) = row.and_then(|row| hits.get(row)) else {
@@ -580,30 +702,15 @@ impl SearchPanel {
     fn set_input(&self, text: &str) {
         let field = &self.views().field;
         field.setStringValue(&NSString::from_str(text));
-        // 커서를 끝으로 옮겨 이어서 입력할 수 있게 합니다.
-        if let Some(editor) = field.currentEditor() {
-            editor.setSelectedRange(NSRange::new(editor.string().length(), 0));
-        }
+        self.place_caret_at_end();
         self.search();
     }
-}
 
-/// macOS가 보호하는 폴더. 앱이 권한을 받기 전에는 Spotlight가 이 안의 결과를 알리지 않고 뺍니다.
-fn protected_folders(home: &Path) -> [PathBuf; 4] {
-    [
-        home.join("Desktop"),
-        home.join("Documents"),
-        home.join("Downloads"),
-        home.join("Library/Mobile Documents/com~apple~CloudDocs"),
-    ]
-}
-
-/// 폴더 안을 한 번 읽어, 아직 정하지 않은 폴더마다 macOS가 허용 여부를 묻게 합니다.
-/// 사용자가 답할 때까지 막히므로 메인 스레드가 아닌 곳에서 부릅니다. 이미 정한 폴더는 바로 지나갑니다.
-fn request_folder_access(home: &Path) {
-    for folder in protected_folders(home) {
-        if let Ok(mut entries) = std::fs::read_dir(&folder) {
-            let _ = entries.next();
+    fn place_caret_at_end(&self) {
+        if let Some(editor) = self.views().field.currentEditor() {
+            let caret = NSRange::new(editor.string().length(), 0);
+            editor.setSelectedRange(caret);
+            editor.scrollRangeToVisible(caret);
         }
     }
 }
@@ -681,57 +788,74 @@ fn spotlight_hits(query: &NSMetadataQuery, text: &str) -> Vec<Hit> {
     search::best_files(candidates, text, home.as_deref())
 }
 
-/// 한 줄짜리 결과: 작은 아이콘, 파일 이름, 흐린 상위 폴더. 좁으면 폴더 쪽을 먼저 줄입니다.
-fn row_view(mtm: MainThreadMarker, hit: &Hit) -> Retained<NSView> {
-    let path = hit.path.to_string_lossy();
-    let icon = NSImageView::new(mtm);
-    icon.setImage(Some(
-        &NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&path)),
-    ));
-    icon.widthAnchor()
-        .constraintEqualToConstant(ICON_SIZE)
-        .setActive(true);
-    icon.heightAnchor()
-        .constraintEqualToConstant(ICON_SIZE)
-        .setActive(true);
+fn list_height(rows: usize, available: f64) -> f64 {
+    if rows == 0 {
+        return 0.0;
+    }
+    let fit = ((available - LIST_PADDING) / ROW_HEIGHT).floor() as usize;
+    rows.min(fit.clamp(1, VISIBLE_ROWS)) as f64 * ROW_HEIGHT + LIST_PADDING
+}
 
-    let mut name = hit.path.file_name().map_or_else(
-        || path.clone().into_owned(),
-        |n| n.to_string_lossy().into_owned(),
-    );
+/// 선택 배경에 맞춰 두 레이블의 색이 함께 바뀌도록 셀에 직접 붙입니다.
+fn row_view(mtm: MainThreadMarker, hit: &Hit) -> Retained<NSView> {
+    let path = NSString::from_str(&hit.path.to_string_lossy());
+    let cell = NSTableCellView::new(mtm);
+    cell.setToolTip(Some(&path));
+    let icon = NSImageView::new(mtm);
+    icon.setImage(Some(&NSWorkspace::sharedWorkspace().iconForFile(&path)));
+    icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+    icon.setAccessibilityElement(false);
+
+    let mut name = hit
+        .path
+        .file_name()
+        .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
     if hit.is_dir {
         name.push('/');
     }
     let title = NSTextField::labelWithString(&NSString::from_str(&name), mtm);
-    title.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-    title.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    title.setFont(Some(&NSFont::systemFontOfSize_weight(14.0, 0.23)));
     let folder = hit
         .path
         .parent()
         .map(|parent| path_input(parent, false))
         .unwrap_or_default();
     let detail = NSTextField::labelWithString(&NSString::from_str(&folder), mtm);
-    detail.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-    detail.setTextColor(Some(&NSColor::tertiaryLabelColor()));
-    detail.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-    detail.setContentCompressionResistancePriority_forOrientation(
-        250.0,
-        NSLayoutConstraintOrientation::Horizontal,
-    );
-
-    let row = NSStackView::stackViewWithViews(
-        &NSArray::<NSView>::from_slice(&[&icon, &title, &detail]),
-        mtm,
-    );
-    row.setSpacing(7.0);
-    row.setAlignment(NSLayoutAttribute::CenterY);
-    row.setEdgeInsets(NSEdgeInsets {
-        top: 0.0,
-        left: 4.0,
-        bottom: 0.0,
-        right: 4.0,
-    });
-    row.into_super()
+    detail.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+    detail.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    for view in [&icon as &NSView, &title, &detail] {
+        view.setTranslatesAutoresizingMaskIntoConstraints(false);
+        cell.addSubview(view);
+    }
+    for constraint in [
+        icon.leadingAnchor()
+            .constraintEqualToAnchor_constant(&cell.leadingAnchor(), 4.0),
+        icon.centerYAnchor()
+            .constraintEqualToAnchor(&cell.centerYAnchor()),
+        icon.widthAnchor().constraintEqualToConstant(ICON_SIZE),
+        icon.heightAnchor().constraintEqualToConstant(ICON_SIZE),
+        title
+            .bottomAnchor()
+            .constraintEqualToAnchor(&cell.centerYAnchor()),
+        detail
+            .topAnchor()
+            .constraintEqualToAnchor_constant(&title.bottomAnchor(), 1.0),
+    ] {
+        constraint.setActive(true);
+    }
+    for label in [&title, &detail] {
+        label.setUsesSingleLineMode(true);
+        label.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        label
+            .leadingAnchor()
+            .constraintEqualToAnchor_constant(&icon.trailingAnchor(), 10.0)
+            .setActive(true);
+        label
+            .trailingAnchor()
+            .constraintEqualToAnchor_constant(&cell.trailingAnchor(), -6.0)
+            .setActive(true);
+    }
+    cell.into_super()
 }
 
 #[cfg(test)]
@@ -739,6 +863,15 @@ mod tests {
     use super::*;
     use objc2_foundation::{NSDate, NSRunLoop};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn search_results_fit_whole_rows_above_the_footer() {
+        assert_eq!(list_height(0, 300.0), 0.0);
+        assert_eq!(list_height(1, 300.0), 58.0);
+        assert_eq!(list_height(50, 155.0), 154.0);
+        assert_eq!(list_height(50, 153.0), 106.0);
+        assert_eq!(list_height(50, 1000.0), 346.0);
+    }
 
     /// 이 저장소의 README가 Spotlight에 색인되어 있어야 하므로 기본으로는 돌리지 않습니다.
     /// `cargo test -p moru -- --ignored spotlight`
