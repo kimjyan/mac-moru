@@ -11,24 +11,24 @@ use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{sel, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAccessibility, NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance,
-    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBackingStoreType, NSBox, NSBoxType, NSButton,
-    NSClickGestureRecognizer, NSColor, NSFont, NSImage, NSImageSymbolConfiguration, NSImageView,
-    NSLayoutAttribute, NSLayoutGuide, NSLayoutYAxisAnchor, NSSegmentedControl, NSSplitView,
-    NSSplitViewDividerStyle, NSStackView, NSTextField, NSTitlebarAccessoryViewController,
-    NSTitlebarSeparatorStyle, NSUserInterfaceLayoutOrientation, NSView, NSVisualEffectMaterial,
-    NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBackingStoreType, NSBox,
+    NSBoxType, NSButton, NSCellImagePosition, NSClickGestureRecognizer, NSColor, NSControlSize,
+    NSFont, NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutAttribute,
+    NSLayoutGuide, NSSegmentedControl, NSSplitView, NSSplitViewDividerStyle, NSStackView,
+    NSTextField, NSTitlebarAccessoryViewController, NSTitlebarSeparatorStyle,
+    NSUserInterfaceLayoutOrientation, NSView, NSVisualEffectMaterial, NSVisualEffectView, NSWindow,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_foundation::{
-    ns_string, MainThreadMarker, NSArray, NSNumber, NSObjectNSKeyValueCoding, NSPoint, NSRect,
-    NSSize, NSString,
+    ns_string, MainThreadMarker, NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration, WKWebpagePreferences};
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
 use std::rc::Rc;
 
-const TOOLBAR_HEIGHT: f64 = 40.0;
-pub(super) const FOOTER_HEIGHT: f64 = 32.0;
+const TOOLBAR_HEIGHT: f64 = 44.0;
+pub(super) const FOOTER_HEIGHT: f64 = 36.0;
 const STATUS_HEIGHT: f64 = 24.0;
 
 pub(super) struct ReaderWindow {
@@ -39,9 +39,7 @@ pub(super) struct ReaderWindow {
     pub status_bar: Retained<NSView>,
     /// 내장 터미널이 들어갈 칸. 파일 보기 위에 놓이며 접속하기 전에는 숨깁니다.
     terminal_slot: Retained<NSView>,
-    modes: Retained<NSSegmentedControl>,
-    /// Below the title bar; Quick Look and web views, which cannot inset content, start here.
-    top: Retained<NSLayoutYAxisAnchor>,
+    toolbar: Rc<ReaderToolbar>,
     /// Holds one pane, or two side by side.
     panes_view: Retained<NSSplitView>,
     panes: RefCell<Vec<Rc<Pane>>>,
@@ -60,12 +58,11 @@ impl ReaderWindow {
         let window = unsafe {
             let window = NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
-                NSRect::new(NSPoint::ZERO, NSSize::new(860.0, 560.0)),
+                NSRect::new(NSPoint::ZERO, NSSize::new(920.0, 620.0)),
                 NSWindowStyleMask::Titled
                     | NSWindowStyleMask::Closable
                     | NSWindowStyleMask::Miniaturizable
                     | NSWindowStyleMask::Resizable
-                    // Content runs under the translucent title bar, like light behind paper.
                     | NSWindowStyleMask::FullSizeContentView,
                 NSBackingStoreType::Buffered,
                 false,
@@ -75,57 +72,16 @@ impl ReaderWindow {
         };
         window.setTitle(ns_string!("Moru"));
         window.setBackgroundColor(Some(&paper()));
-        // Empty window: no content behind the bar, so let the paper run through it.
         window.setTitlebarAppearsTransparent(true);
         window.setDelegate(Some(ProtocolObject::from_ref(delegate)));
-        window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::Line);
+        window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
         window.setContentMinSize(NSSize::new(660.0, 320.0));
         window.setTabbingIdentifier(ns_string!("moru"));
         window.center();
 
         let (sidebar, root, status_bar) = split(delegate, &window);
 
-        let open = icon_button(delegate, "folder", strings().open_file, sel!(openDocument:));
-        let modes = NSSegmentedControl::new(mtm);
-        modes.setSelectedSegmentBezelColor(Some(&segment_indigo()));
-        modes.setEnabled(false);
-        modes.setSegmentCount(3);
-        let s = strings();
-        for (i, title) in [s.mode_preview, s.mode_text, s.mode_hex].iter().enumerate() {
-            modes.setLabel_forSegment(&NSString::from_str(title), i as isize);
-        }
-        // Delegate implements changeMode: with the single sender argument.
-        unsafe {
-            modes.setTarget(Some(delegate));
-            modes.setAction(Some(sel!(changeMode:)));
-        }
-        // The view row lives in the title bar's own translucent material, under the title.
-        let toolbar = NSView::initWithFrame(
-            NSView::alloc(mtm),
-            NSRect::new(NSPoint::ZERO, NSSize::new(860.0, TOOLBAR_HEIGHT)),
-        );
-        for view in [&**modes as &NSView, &**open] {
-            attach(&toolbar, view);
-            view.centerYAnchor()
-                .constraintEqualToAnchor(&toolbar.centerYAnchor())
-                .setActive(true);
-        }
-        modes
-            .centerXAnchor()
-            .constraintEqualToAnchor(&toolbar.centerXAnchor())
-            .setActive(true);
-        open.trailingAnchor()
-            .constraintEqualToAnchor_constant(&toolbar.trailingAnchor(), -14.0)
-            .setActive(true);
-        // Drawn here because the system title bar separator does not show over the accessory.
-        hairline(mtm, &toolbar)
-            .bottomAnchor()
-            .constraintEqualToAnchor(&toolbar.bottomAnchor())
-            .setActive(true);
-        let accessory = NSTitlebarAccessoryViewController::new(mtm);
-        accessory.setView(&toolbar);
-        accessory.setLayoutAttribute(NSLayoutAttribute::Bottom);
-        window.addTitlebarAccessoryViewController(&accessory);
+        let toolbar = Rc::new(ReaderToolbar::new(delegate, &window));
         let top = window
             .contentLayoutGuide()
             .and_then(|guide| guide.downcast::<NSLayoutGuide>().ok())
@@ -135,7 +91,7 @@ impl ReaderWindow {
         let panes_view = NSSplitView::new(mtm);
         panes_view.setVertical(true);
         panes_view.setDividerStyle(NSSplitViewDividerStyle::Thin);
-        fill(&root, &panes_view, 0.0, 0.0);
+        fill_below(&root, &panes_view, &top, 0.0);
 
         let terminal_slot = NSView::new(mtm);
         fill_below(&root, &terminal_slot, &top, 0.0);
@@ -146,8 +102,7 @@ impl ReaderWindow {
             sidebar,
             status_bar,
             terminal_slot,
-            modes,
-            top,
+            toolbar,
             panes_view,
             panes: RefCell::default(),
             settings,
@@ -162,8 +117,7 @@ impl ReaderWindow {
         let pane = Pane::new(
             delegate,
             &self.window,
-            &self.top,
-            &self.modes,
+            self.toolbar.clone(),
             &self.panes_view,
             self.settings.clone(),
             self.line_numbers.clone(),
@@ -203,6 +157,7 @@ impl ReaderWindow {
         pane.root.removeFromSuperview();
         let rest = self.panes.borrow()[0].clone();
         self.focus(&rest);
+        rest.focus_content();
     }
 
     pub fn panes(&self) -> Vec<Rc<Pane>> {
@@ -223,8 +178,19 @@ impl ReaderWindow {
     }
 
     pub fn focus(&self, pane: &Rc<Pane>) {
+        if pane.is_focused() {
+            return;
+        }
         let panes = self.panes();
-        // Unfocus first so the focused pane's footer colour accounts for the split.
+        if self
+            .window
+            .firstResponder()
+            .and_then(|r| r.downcast::<NSView>().ok())
+            .and_then(|view| self.pane_holding(&view))
+            .is_some_and(|old| !Rc::ptr_eq(&old, pane))
+        {
+            self.window.makeFirstResponder(None);
+        }
         for other in panes.iter().filter(|p| !Rc::ptr_eq(p, pane)) {
             other.set_focused(false);
         }
@@ -242,15 +208,6 @@ impl ReaderWindow {
     pub fn terminal_parts(&self) -> (Retained<NSView>, [Retained<NSView>; 1]) {
         let panes: &NSView = &self.panes_view;
         (self.terminal_slot.clone(), [panes.retain()])
-    }
-
-    /// The view chosen in the title bar switch.
-    pub fn chosen_mode(&self) -> Mode {
-        match self.modes.selectedSegment() {
-            0 => Mode::Preview,
-            1 => Mode::Text,
-            _ => Mode::Hex,
-        }
     }
 
     pub fn set_line_numbers(&self, on: bool) {
@@ -340,80 +297,274 @@ pub(super) fn markdown_view(delegate: &Delegate, frame: NSRect) -> Retained<WKWe
         let configuration = WKWebViewConfiguration::new(mtm);
         configuration.setDefaultWebpagePreferences(Some(&page));
         let view = super::drop::web_view(delegate, frame, &configuration);
-        // The default white page flashes in dark mode while a document loads; show the paper instead.
-        view.setValue_forKey(
-            Some(&NSNumber::new_bool(false)),
-            ns_string!("drawsBackground"),
-        );
+        // Public since macOS 12. On Big Sur the page's own stylesheet supplies the paper.
+        if view.respondsToSelector(sel!(setUnderPageBackgroundColor:)) {
+            view.setUnderPageBackgroundColor(Some(&paper()));
+        }
         view
     }
 }
 
-pub(super) fn button(delegate: &Delegate, title: &str, action: Sel) -> Retained<NSButton> {
-    // All call sites pass a single-sender action implemented by Delegate.
-    unsafe {
+pub(super) struct ReaderToolbar {
+    accessory: Retained<NSTitlebarAccessoryViewController>,
+    modes: Retained<NSSegmentedControl>,
+    info: Retained<NSButton>,
+    split: Retained<NSButton>,
+}
+
+impl ReaderToolbar {
+    fn new(delegate: &Delegate, window: &NSWindow) -> Self {
+        let mtm = delegate.mtm();
+        let s = strings();
+        let open = icon_button(delegate, "folder", s.open_file, "⌘O", sel!(openDocument:));
+        let find = icon_button(
+            delegate,
+            "magnifyingglass",
+            s.find_file,
+            "⌘K",
+            sel!(findFile:),
+        );
+        let info = icon_button(delegate, "info.circle", s.file_info, "⌘I", sel!(showInfo:));
+        let split = icon_button(
+            delegate,
+            "rectangle.split.2x1",
+            s.split_pane,
+            "⌘\\",
+            sel!(splitPane:),
+        );
+        let modes = NSSegmentedControl::new(mtm);
+        modes.setSelectedSegmentBezelColor(Some(&segment_indigo()));
+        modes.setAccessibilityLabel(Some(&NSString::from_str(s.view_mode)));
+        modes.setSegmentCount(Mode::ALL.len() as isize);
+        for (mode, symbol) in Mode::ALL
+            .into_iter()
+            .zip(["eye", "text.alignleft", "number"])
+        {
+            let i = mode as isize;
+            modes.setLabel_forSegment(&NSString::from_str(mode.title()), i);
+            modes.setImage_forSegment(system_image(symbol).as_deref(), i);
+            let hint = format!("{}  (⌘{})", mode.title(), mode.key());
+            modes.setToolTip_forSegment(Some(&NSString::from_str(&hint)), i);
+        }
+        unsafe {
+            modes.setTarget(Some(delegate));
+            modes.setAction(Some(sel!(changeMode:)));
+        }
+        let row = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(
+                NSPoint::ZERO,
+                NSSize::new(window.frame().size.width, TOOLBAR_HEIGHT),
+            ),
+        );
+        let group = |buttons: &[&NSView]| {
+            let stack = NSStackView::stackViewWithViews(&NSArray::from_slice(buttons), mtm);
+            stack.setSpacing(4.0);
+            stack
+        };
+        let leading = group(&[&open, &find]);
+        let trailing = group(&[&info, &split]);
+        for view in [&*modes as &NSView, &leading, &trailing] {
+            attach(&row, view);
+            view.centerYAnchor()
+                .constraintEqualToAnchor_constant(&row.centerYAnchor(), -2.0)
+                .setActive(true);
+        }
+        leading
+            .leadingAnchor()
+            .constraintEqualToAnchor_constant(&row.leadingAnchor(), 12.0)
+            .setActive(true);
+        modes
+            .centerXAnchor()
+            .constraintEqualToAnchor(&row.centerXAnchor())
+            .setActive(true);
+        trailing
+            .trailingAnchor()
+            .constraintEqualToAnchor_constant(&row.trailingAnchor(), -12.0)
+            .setActive(true);
+        hairline(mtm, &row)
+            .bottomAnchor()
+            .constraintEqualToAnchor(&row.bottomAnchor())
+            .setActive(true);
+        let accessory = NSTitlebarAccessoryViewController::new(mtm);
+        accessory.setView(&row);
+        accessory.setLayoutAttribute(NSLayoutAttribute::Bottom);
+        window.addTitlebarAccessoryViewController(&accessory);
+        Self {
+            accessory,
+            modes,
+            info,
+            split,
+        }
+    }
+
+    pub fn sync(&self, window: &NSWindow, pane: &Pane, split: bool) {
+        let open = pane.is_open();
+        let welcome = !open && !split;
+        window.setTitleVisibility(if welcome {
+            NSWindowTitleVisibility::Hidden
+        } else {
+            NSWindowTitleVisibility::Visible
+        });
+        self.accessory.setHidden(welcome);
+        self.info.setEnabled(open);
+        self.modes.setHidden(!open);
+        for mode in Mode::ALL {
+            self.modes
+                .setEnabled_forSegment(pane.can_show(mode), mode as isize);
+        }
+        self.modes
+            .setSelectedSegment(if open { pane.mode() as isize } else { -1 });
+        let s = strings();
+        let (title, key, action, symbol) = if split {
+            (s.close_pane, "⇧⌘\\", sel!(closePane:), "rectangle")
+        } else {
+            (s.split_pane, "⌘\\", sel!(splitPane:), "rectangle.split.2x1")
+        };
+        if self.split.action() != Some(action) {
+            self.split.setImage(system_image(symbol).as_deref());
+            describe_button(&self.split, title, key);
+            unsafe { self.split.setAction(Some(action)) };
+        }
+    }
+}
+
+fn system_image(name: &str) -> Option<Retained<NSImage>> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
+}
+
+fn describe_button(button: &NSButton, title: &str, key: &str) {
+    let hint = if key.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title}  ({key})")
+    };
+    button.setToolTip(Some(&NSString::from_str(&hint)));
+    button.setAccessibilityLabel(Some(&NSString::from_str(title)));
+}
+
+pub(super) fn icon_button(
+    delegate: &Delegate,
+    symbol: &str,
+    title: &str,
+    key: &str,
+    action: Sel,
+) -> Retained<NSButton> {
+    let button = unsafe {
         NSButton::buttonWithTitle_target_action(
             &NSString::from_str(title),
             Some(delegate),
             Some(action),
             delegate.mtm(),
         )
-    }
-}
-
-/// A toolbar-style icon button; the title becomes its tooltip and accessibility label.
-fn icon_button(delegate: &Delegate, symbol: &str, title: &str, action: Sel) -> Retained<NSButton> {
-    let title = NSString::from_str(title);
-    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        &NSString::from_str(symbol),
-        Some(&title),
-    )
-    .expect("SF Symbol available on macOS 11");
-    // The action is a single-sender method implemented by Delegate.
-    let button = unsafe {
-        NSButton::buttonWithImage_target_action(
-            &image,
-            Some(delegate),
-            Some(action),
-            delegate.mtm(),
-        )
     };
-    // A bordered toolbar bezel paints its symbol in the accent colour and ignores the tint.
+    if let Some(image) = system_image(symbol) {
+        button.setImage(Some(&image));
+        button.setImagePosition(NSCellImagePosition::ImageOnly);
+        button.setSymbolConfiguration(Some(
+            &NSImageSymbolConfiguration::configurationWithPointSize_weight(15.0, 0.0),
+        ));
+        button
+            .widthAnchor()
+            .constraintEqualToConstant(32.0)
+            .setActive(true);
+    }
+    button
+        .heightAnchor()
+        .constraintEqualToConstant(28.0)
+        .setActive(true);
     button.setBordered(false);
-    // Monochrome like other Mac toolbar icons; indigo stays reserved for the selected view.
-    button.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
-    button.setToolTip(Some(&title));
-    button.setAccessibilityLabel(Some(&title));
+    button.setContentTintColor(Some(&NSColor::labelColor()));
+    describe_button(&button, title, key);
     button
 }
 
-pub(super) fn welcome_view(delegate: &Delegate, root: &NSView) -> Retained<NSStackView> {
-    // Open… sits in the title bar from the first moment; the empty window holds one mark only.
+pub(super) struct Welcome {
+    pub view: Retained<NSStackView>,
+    pub brand: Retained<NSStackView>,
+}
+
+pub(super) fn welcome_view(delegate: &Delegate, root: &NSView) -> Welcome {
     let mtm = delegate.mtm();
-    let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        ns_string!("rectangle.split.2x2"),
-        None,
-    );
+    let s = strings();
     let icon = NSImageView::new(mtm);
-    icon.setImage(symbol.as_deref());
-    icon.setSymbolConfiguration(Some(
-        &NSImageSymbolConfiguration::configurationWithPointSize_weight(44.0, -0.4),
-    ));
-    icon.setContentTintColor(Some(&lattice()));
+    let image = NSImage::imageNamed(ns_string!("Moru"))
+        .or_else(|| NSApplication::sharedApplication(mtm).applicationIconImage());
+    icon.setImage(image.as_deref());
+    icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+    icon.setAccessibilityElement(false);
     icon.widthAnchor()
-        .constraintEqualToConstant(54.0)
+        .constraintEqualToConstant(104.0)
         .setActive(true);
     icon.heightAnchor()
-        .constraintEqualToConstant(54.0)
+        .constraintEqualToConstant(104.0)
         .setActive(true);
-    let prompt = NSTextField::labelWithString(&NSString::from_str(strings().choose_file), mtm);
-    prompt.setFont(Some(&NSFont::systemFontOfSize(15.0)));
+    let title = NSTextField::labelWithString(ns_string!("Moru"), mtm);
+    title.setFont(Some(&NSFont::systemFontOfSize_weight(30.0, 0.35)));
+    let brand =
+        NSStackView::stackViewWithViews(&NSArray::<NSView>::from_slice(&[&icon, &title]), mtm);
+    brand.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    brand.setAlignment(NSLayoutAttribute::CenterX);
+    brand.setSpacing(2.0);
+    let prompt = NSTextField::labelWithString(&NSString::from_str(s.choose_file), mtm);
+    prompt.setFont(Some(&NSFont::systemFontOfSize(13.0)));
     prompt.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    let stack =
-        NSStackView::stackViewWithViews(&NSArray::<NSView>::from_slice(&[&icon, &prompt]), mtm);
+
+    let action = |title: &str, symbol: &str, key: &str, action: Sel| {
+        let button = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str(title),
+                Some(delegate),
+                Some(action),
+                mtm,
+            )
+        };
+        button.setImage(system_image(symbol).as_deref());
+        button.setImagePosition(NSCellImagePosition::ImageLeading);
+        button.setImageHugsTitle(true);
+        describe_button(&button, title, key);
+        button
+    };
+    let open = action(s.open_file, "folder", "⌘O", sel!(openDocument:));
+    open.setControlSize(NSControlSize::Large);
+    open.setBezelColor(Some(&segment_indigo()));
+    open.widthAnchor()
+        .constraintEqualToConstant(158.0)
+        .setActive(true);
+    let recent = action(
+        s.open_recent,
+        "clock.arrow.circlepath",
+        "",
+        sel!(showRecentFiles:),
+    );
+    recent.setImagePosition(NSCellImagePosition::ImageOnly);
+    recent.setControlSize(NSControlSize::Large);
+    let primary =
+        NSStackView::stackViewWithViews(&NSArray::<NSView>::from_slice(&[&open, &recent]), mtm);
+    primary.setSpacing(8.0);
+    let find = action(s.find_file, "magnifyingglass", "⌘K", sel!(findFile:));
+    let ssh = action(s.ssh_menu, "terminal", "⇧⌘K", sel!(showConnections:));
+    for button in [&find, &ssh] {
+        button.setBordered(false);
+        button.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        button
+            .heightAnchor()
+            .constraintEqualToConstant(28.0)
+            .setActive(true);
+    }
+    let other =
+        NSStackView::stackViewWithViews(&NSArray::<NSView>::from_slice(&[&find, &ssh]), mtm);
+    other.setSpacing(20.0);
+    let stack = NSStackView::stackViewWithViews(
+        &NSArray::<NSView>::from_slice(&[&brand, &prompt, &primary, &other]),
+        mtm,
+    );
     stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
     stack.setAlignment(NSLayoutAttribute::CenterX);
-    stack.setSpacing(14.0);
+    stack.setSpacing(6.0);
+
+    stack.setCustomSpacing_afterView(22.0, &prompt);
+    stack.setCustomSpacing_afterView(10.0, &primary);
     attach(root, &stack);
     stack
         .centerXAnchor()
@@ -423,7 +574,44 @@ pub(super) fn welcome_view(delegate: &Delegate, root: &NSView) -> Retained<NSSta
         .centerYAnchor()
         .constraintEqualToAnchor(&root.centerYAnchor())
         .setActive(true);
-    stack
+    Welcome { view: stack, brand }
+}
+
+pub(super) fn empty_notice(
+    parent: &NSView,
+    area: &NSView,
+    symbol: &str,
+    message: &str,
+) -> Retained<NSStackView> {
+    let mtm = parent.mtm();
+    let image = NSImageView::new(mtm);
+    image.setAccessibilityElement(false);
+    image.setImage(system_image(symbol).as_deref());
+    image.setSymbolConfiguration(Some(
+        &NSImageSymbolConfiguration::configurationWithPointSize_weight(30.0, -0.25),
+    ));
+    image.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    let label = NSTextField::labelWithString(&NSString::from_str(message), mtm);
+    label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    label.setFont(Some(&NSFont::systemFontOfSize_weight(14.0, 0.23)));
+    let notice =
+        NSStackView::stackViewWithViews(&NSArray::<NSView>::from_slice(&[&image, &label]), mtm);
+    notice.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    notice.setAlignment(NSLayoutAttribute::CenterX);
+    notice.setSpacing(10.0);
+    attach(parent, &notice);
+    for constraint in [
+        notice
+            .centerXAnchor()
+            .constraintEqualToAnchor(&area.centerXAnchor()),
+        notice
+            .centerYAnchor()
+            .constraintEqualToAnchor(&area.centerYAnchor()),
+    ] {
+        constraint.setActive(true);
+    }
+    notice.setHidden(true);
+    notice
 }
 
 pub(super) fn attach(parent: &NSView, child: &NSView) {
@@ -552,8 +740,7 @@ pub(super) fn paper() -> Retained<NSColor> {
     dynamic((0.969, 0.965, 0.949), (0.090, 0.086, 0.082))
 }
 
-/// 쪽빛 indigo, used only for the selected view and the status chip.
-/// Indigo deep enough under the segment's white label in both modes (>4.5:1).
+/// The primary button and selected segment keep white labels in both appearances.
 fn segment_indigo() -> Retained<NSColor> {
     dynamic((0.184, 0.294, 0.486), (0.290, 0.408, 0.651))
 }
@@ -562,18 +749,9 @@ pub(super) fn indigo() -> Retained<NSColor> {
     dynamic((0.184, 0.294, 0.486), (0.427, 0.557, 0.808))
 }
 
-/// Lattice brown for the empty window's mark.
-fn lattice() -> Retained<NSColor> {
-    dynamic((0.369, 0.322, 0.282), (0.651, 0.604, 0.557))
-}
-
 fn dynamic(light: (f64, f64, f64), dark: (f64, f64, f64)) -> Retained<NSColor> {
-    let srgb = |(r, g, b): (f64, f64, f64)| -> &'static NSColor {
-        // Leaked once per colour so the provider can hand back pointers that stay valid.
-        Box::leak(Box::new(NSColor::colorWithSRGBRed_green_blue_alpha(
-            r, g, b, 1.0,
-        )))
-    };
+    let srgb =
+        |(r, g, b): (f64, f64, f64)| NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0);
     let (light, dark) = (srgb(light), srgb(dark));
     let provider = RcBlock::new(move |appearance: NonNull<NSAppearance>| {
         // AppKit passes the appearance it is resolving the colour for.
@@ -581,8 +759,8 @@ fn dynamic(light: (f64, f64, f64), dark: (f64, f64, f64)) -> Retained<NSColor> {
             unsafe { NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) };
         let best = unsafe { appearance.as_ref() }.bestMatchFromAppearancesWithNames(&names);
         let is_dark = best.is_some_and(|name| unsafe { &*name == NSAppearanceNameDarkAqua });
-        NonNull::from(if is_dark { dark } else { light })
+        NonNull::from(if is_dark { &*dark } else { &*light })
     });
-    // The provider returns pointers to the leaked colours above, which live for the process.
+    // The copied provider retains both colours for its lifetime.
     unsafe { NSColor::colorWithName_dynamicProvider(None, &provider) }
 }

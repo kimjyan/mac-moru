@@ -48,8 +48,8 @@ use objc2_app_kit::{
 };
 use objc2_app_kit::{
     NSBeep, NSControlStateValueOff, NSControlStateValueOn, NSDocumentController, NSDraggingInfo,
-    NSMenuItem, NSMenuItemValidation, NSPasteboard, NSPasteboardNameFind, NSPasteboardTypeString,
-    NSWindowDelegate, NSWorkspace, NSWorkspaceOpenConfiguration,
+    NSMenu, NSMenuDelegate, NSMenuItem, NSMenuItemValidation, NSPasteboard, NSPasteboardNameFind,
+    NSPasteboardTypeString, NSWindowDelegate, NSWorkspace, NSWorkspaceOpenConfiguration,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString,
@@ -74,6 +74,7 @@ struct State {
     settings: Rc<Cell<Settings>>,
     line_numbers: Rc<Cell<bool>>,
     settings_window: OnceCell<SettingsWindow>,
+    shortcuts: OnceCell<menu::ShortcutWindow>,
     search_panel: OnceCell<Retained<SearchPanel>>,
     ssh_window: OnceCell<Retained<SshWindow>>,
     terminal: OnceCell<Retained<TerminalPane>>,
@@ -88,9 +89,14 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Delegate {}
 
+    unsafe impl NSMenuDelegate for Delegate {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            menu::update_recents(menu, self);
+        }
+    }
+
     unsafe impl NSMenuItemValidation for Delegate {
-        // Every menu item that targets the delegate is enabled; encoding items also show a check
-        // on the one in use and need an open file.
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> Bool {
             let action = item.action();
@@ -108,24 +114,41 @@ define_class!(
             if action == Some(sel!(toggleWrap:)) {
                 return toggle(settings::WRAP_LINES);
             }
+            let current_pane = || self.current_reader().map(|reader| reader.focused());
+            if action == Some(sel!(changeMode:)) {
+                let Some(mode) = Mode::ALL.get(item.tag() as usize).copied() else { return Bool::NO };
+                let pane = current_pane().filter(|p| p.can_show(mode));
+                item.setState(if pane.as_ref().is_some_and(|p| mode == p.mode()) {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
+                return Bool::new(pane.is_some());
+            }
             if action == Some(sel!(goToLine:)) {
-                let pane = self.pane();
-                let current = pane.file.borrow();
-                return Bool::new(current.as_ref().is_some_and(|f| f.encoding.is_some()));
+                return Bool::new(current_pane().is_some_and(|p| {
+                    p.file.borrow().as_ref().is_some_and(|f| f.encoding.is_some())
+                }));
             }
             if action.is_some_and(menu::needs_open_file) {
-                return Bool::new(self.open_url().is_some());
+                return Bool::new(current_pane().is_some_and(|p| p.is_open()));
+            }
+            if action == Some(sel!(toggleTerminal:)) {
+                return Bool::new(self.ivars().terminal.get().is_some_and(|t| t.has_session()));
             }
             if action == Some(sel!(splitPane:)) {
-                return Bool::new(!self.ui().is_split());
+                return Bool::new(self.current_reader().is_some_and(|r| !r.is_split()));
             }
-            if action == Some(sel!(closePane:)) {
-                return Bool::new(self.ui().is_split());
+            if action == Some(sel!(closePane:)) || action == Some(sel!(focusOtherPane:)) {
+                return Bool::new(self.current_reader().is_some_and(|r| r.is_split()));
             }
             if action != Some(sel!(chooseEncoding:)) {
                 return Bool::YES;
             }
-            let pane = self.pane();
+            let Some(pane) = current_pane() else {
+                item.setState(NSControlStateValueOff);
+                return Bool::NO;
+            };
             let current = pane.file.borrow();
             let Some(file) = current.as_ref() else {
                 item.setState(NSControlStateValueOff);
@@ -299,6 +322,7 @@ define_class!(
                         if let Some(file) = pane.file.borrow().as_ref() {
                             if file.rendered.is_some() {
                                 pane.display(file, Mode::Preview);
+                                pane.focus_content();
                             }
                         }
                     }
@@ -310,20 +334,37 @@ define_class!(
 
     impl Delegate {
         #[unsafe(method(openDocument:))]
-        fn choose_file(&self, _: Option<&AnyObject>) {
+        fn choose_file(&self, sender: Option<&AnyObject>) {
+            let pane = self.pane_for(sender);
             let panel = NSOpenPanel::openPanel(self.mtm());
             panel.setCanChooseFiles(true);
             panel.setCanChooseDirectories(false);
             panel.setAllowsMultipleSelection(false);
             if panel.runModal() == NSModalResponseOK {
                 if let Some(url) = panel.URL() {
-                    self.open(url);
+                    self.open_in(&pane, url);
                 }
             }
         }
 
+        #[unsafe(method(showRecentFiles:))]
+        fn show_recent_files(&self, sender: &NSView) {
+            self.pane_for(Some(sender));
+            let menu = menu::recent_menu(self);
+            let point = objc2_foundation::NSPoint::new(0.0, sender.bounds().size.height + 4.0);
+            menu.popUpMenuPositioningItem_atLocation_inView(None, point, Some(sender));
+        }
+
+        #[unsafe(method(openRecentFile:))]
+        fn open_recent_file(&self, item: &NSMenuItem) {
+            if let Some(url) = item.representedObject().and_then(|obj| obj.downcast::<NSURL>().ok()) {
+                self.open(url);
+            }
+        }
+
         #[unsafe(method(findFile:))]
-        fn find_file(&self, _: Option<&AnyObject>) {
+        fn find_file(&self, sender: Option<&AnyObject>) {
+            self.pane_for(sender);
             self.ivars()
                 .search_panel
                 .get_or_init(|| SearchPanel::new(self))
@@ -395,9 +436,12 @@ define_class!(
                 if new.allow_remote_images == old.allow_remote_images {
                     continue;
                 }
-                for pane in ui.panes().into_iter().filter(|p| p.mode() == Mode::Preview) {
-                    if let Some(file) = pane.file.borrow().as_ref() {
-                        pane.display(file, Mode::Preview);
+                for pane in ui.panes() {
+                    if let Some(file) = pane.file.borrow().as_ref().filter(|f| matches!(f.rendered, Some(file::Rendered::Markdown(_)))) {
+                        pane.clear_rendered();
+                        if pane.mode() == Mode::Preview {
+                            pane.switch_mode(file, Mode::Preview);
+                        }
                     }
                 }
             }
@@ -407,15 +451,22 @@ define_class!(
 
         #[unsafe(method(changeMode:))]
         fn change_mode(&self, sender: Option<&AnyObject>) {
-            let ui = sender
-                .and_then(|s| s.downcast_ref::<NSView>())
-                .and_then(|view| view.window())
-                .and_then(|window| self.window_for(&window))
-                .unwrap_or_else(|| self.ui());
-            let pane = ui.focused();
-            let current = pane.file.borrow();
-            if let Some(file) = current.as_ref() {
-                pane.display(file, ui.chosen_mode());
+            let Some(sender) = sender else { return };
+            let index = if let Some(item) = sender.downcast_ref::<NSMenuItem>() {
+                item.tag()
+            } else if let Some(control) = sender.downcast_ref::<objc2_app_kit::NSSegmentedControl>() {
+                control.selectedSegment()
+            } else { return };
+            let pane = self.pane_for(Some(sender));
+            let Some(&mode) = Mode::ALL.get(index as usize) else { return };
+            if pane.can_show(mode) {
+                self.hide_terminal(pane.window());
+                if pane.mode() != mode {
+                    if let Some(file) = pane.file.borrow().as_ref() {
+                        pane.switch_mode(file, mode);
+                    }
+                }
+                pane.focus_content();
             }
         }
 
@@ -523,7 +574,10 @@ define_class!(
             let tag = sender.tag();
             file.choose_encoding(ENCODINGS.get((tag as usize).wrapping_sub(1)).copied());
             // A deliberate choice is meant to be read, so leave the preview and hex for text.
+            self.hide_terminal(pane.window());
             pane.display(file, Mode::Text);
+            drop(current);
+            pane.focus_content();
         }
 
         #[unsafe(method(closeDocument:))]
@@ -562,7 +616,7 @@ define_class!(
             let Some(file) = current.as_mut() else { return };
             match file.go_to_line(line) {
                 Ok(Some(at)) => {
-                    self.hide_terminal();
+                    self.hide_terminal(pane.window());
                     pane.display(file, Mode::Text);
                     pane.select_line(file, at);
                 }
@@ -623,8 +677,18 @@ define_class!(
         fn split_pane(&self, _: Option<&AnyObject>) {
             let ui = self.ui();
             if !ui.is_split() {
-                self.hide_terminal();
+                self.hide_terminal(&ui.window);
                 ui.add_pane(self);
+            }
+        }
+
+        #[unsafe(method(focusOtherPane:))]
+        fn focus_other_pane(&self, _: Option<&AnyObject>) {
+            let Some(ui) = self.current_reader() else { return };
+            if let Some(other) = ui.panes().into_iter().find(|p| !p.is_focused()) {
+                self.hide_terminal(&ui.window);
+                ui.focus(&other);
+                other.focus_content();
             }
         }
 
@@ -658,15 +722,17 @@ impl Delegate {
             .find(|ui| std::ptr::eq(&*ui.window, window))
     }
 
-    /// The key (or main) viewer window, else any viewer window, else a new one.
-    fn ui(&self) -> Rc<ReaderWindow> {
+    fn current_reader(&self) -> Option<Rc<ReaderWindow>> {
         let app = NSApplication::sharedApplication(self.mtm());
         [app.keyWindow(), app.mainWindow()]
             .into_iter()
             .flatten()
             .find_map(|window| self.window_for(&window))
             .or_else(|| self.windows().into_iter().next())
-            .unwrap_or_else(|| self.new_window())
+    }
+
+    fn ui(&self) -> Rc<ReaderWindow> {
+        self.current_reader().unwrap_or_else(|| self.new_window())
     }
 
     fn new_window(&self) -> Rc<ReaderWindow> {
@@ -751,10 +817,7 @@ impl Delegate {
         let name = url.lastPathComponent().unwrap_or_default();
         match OpenFile::open(url) {
             Ok(file) => {
-                // 파일을 열면 터미널 대신 파일 보기를 보여 줍니다.
-                if let Some(terminal) = self.ivars().terminal.get() {
-                    terminal.hide();
-                }
+                self.hide_terminal(pane.window());
                 pane.opened(&file);
                 if file
                     .url
@@ -778,8 +841,6 @@ impl Delegate {
         }
     }
 
-    /// Closes the open file and shows the empty window; with nothing open, closes the window.
-    /// Closes the focused pane's file; an empty pane closes, and then the window (tab).
     /// A new empty window joined to `current` as the next tab.
     fn tab_beside(&self, current: &ReaderWindow) -> Rc<ReaderWindow> {
         let tab = self.new_window();
@@ -792,7 +853,15 @@ impl Delegate {
     /// ⌘W: with several tabs it closes this tab; in the only tab it closes the document,
     /// then an empty split pane, then the window.
     fn close_document(&self) {
-        let ui = self.ui();
+        if let Some(key) = NSApplication::sharedApplication(self.mtm()).keyWindow() {
+            if self.window_for(&key).is_none() {
+                key.performClose(None);
+                return;
+            }
+        }
+        let Some(ui) = self.current_reader() else {
+            return;
+        };
         let tabs = ui.window.tabbedWindows().map_or(1, |tabs| tabs.count());
         if tabs > 1 {
             ui.window.performClose(None);
@@ -800,7 +869,7 @@ impl Delegate {
         }
         let pane = ui.focused();
         if pane.file.borrow_mut().take().is_some() {
-            self.hide_terminal();
+            self.hide_terminal(pane.window());
             pane.closed();
         } else if ui.is_split() {
             ui.remove_pane(&pane);
@@ -809,9 +878,8 @@ impl Delegate {
         }
     }
 
-    /// Find works on the file view, so the terminal makes way for it.
-    fn hide_terminal(&self) {
-        if let Some(terminal) = self.ivars().terminal.get().filter(|t| t.is_visible()) {
+    fn hide_terminal(&self, window: &NSWindow) {
+        if let Some(terminal) = self.ivars().terminal.get().filter(|t| t.belongs_to(window)) {
             terminal.hide();
         }
     }
@@ -824,9 +892,9 @@ impl Delegate {
         let Some(file) = current.as_ref() else {
             return false;
         };
-        self.hide_terminal();
+        self.hide_terminal(pane.window());
         if pane.mode() == Mode::Preview {
-            pane.display(file, Mode::Text);
+            pane.switch_mode(file, Mode::Text);
         }
         true
     }
@@ -876,7 +944,7 @@ impl Delegate {
         // The find bar ignores case by default, so ⌘G does too.
         match file.find(&query, forward, true) {
             Ok(Some(at)) => {
-                self.hide_terminal();
+                self.hide_terminal(ui.window());
                 let mode = match ui.mode() {
                     Mode::Preview => Mode::Text,
                     mode => mode,
@@ -938,33 +1006,11 @@ impl Delegate {
         }
     }
 
-    /// Lists the menu bar's shortcuts in a scrolling panel, shortcut first, then the command.
     fn show_shortcuts(&self) {
-        let mtm = self.mtm();
-        let list = menu::shortcut_list(&NSApplication::sharedApplication(mtm));
-        let scroll = objc2_app_kit::NSTextView::scrollableTextView(mtm);
-        scroll.setFrameSize(objc2_foundation::NSSize::new(380.0, 420.0));
-        scroll.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
-        if let Some(text) = scroll
-            .documentView()
-            .and_then(|view| view.downcast::<objc2_app_kit::NSTextView>().ok())
-        {
-            text.setEditable(false);
-            text.setDrawsBackground(false);
-            let style = objc2_app_kit::NSMutableParagraphStyle::new();
-            // One stop past the longest shortcut, so the command names line up.
-            style.setTabStops(Some(&NSArray::new()));
-            style.setDefaultTabInterval(64.0);
-            style.setLineSpacing(3.0);
-            text.setDefaultParagraphStyle(Some(&style));
-            text.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(13.0)));
-            text.setString(&NSString::from_str(&list));
-        }
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str(strings().keyboard_shortcuts));
-        alert.addButtonWithTitle(&NSString::from_str(strings().ok));
-        alert.setAccessoryView(Some(&scroll));
-        alert.runModal();
+        self.ivars()
+            .shortcuts
+            .get_or_init(|| menu::ShortcutWindow::new(self.mtm()))
+            .show();
     }
 
     fn alert(&self, title: &str, message: &str) {
