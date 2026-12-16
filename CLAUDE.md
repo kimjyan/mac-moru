@@ -6,6 +6,12 @@
 @.claude/memory/ENGINEERING.md
 @.claude/memory/TESTING.md
 
+## Rules (필요할 때 읽기)
+
+- `.claude/rules/file-format-rule.md` — 새 파일 형식을 추가할 때 고칠 곳, 크기 상한과 Quick Look 넘기기
+- `.claude/rules/preview-drop-rule.md` — 미리보기 뷰(WKWebView, PDFView, Quick Look)와 끌어 놓기 함정
+- `.claude/rules/packaging-rule.md` — `make app`, 서명, Info.plist 문서 형식, 설치
+
 ## 프로젝트
 
 Moru는 읽기 전용 macOS 파일 뷰어입니다. 미리보기, 텍스트, 16진수 세 가지로 파일을 봅니다. Rust로 쓰고 AppKit은 objc2로 부릅니다.
