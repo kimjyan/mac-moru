@@ -148,15 +148,22 @@ pub(super) fn zip_html(entries: &[ZipEntry]) -> String {
         vec![e.name.clone(), size(e.size), size(e.compressed), modified]
     }));
     let summary = (s.zip_summary)(entries.len() - folders, folders, total);
-    page(&format!("<p>{}</p>{}", escape(&summary), table(&rows)))
+    page(&format!(
+        "<p class=\"summary\">{}</p>{}",
+        escape(&summary),
+        table(&rows)
+    ))
 }
 
 fn code(html: &str) -> String {
-    format!("<pre class=\"code\">{html}</pre>")
+    format!("<pre class=\"code\" tabindex=\"0\">{html}</pre>")
 }
 
 fn table(rows: &[Vec<String>]) -> String {
-    let mut html = String::from("<table>");
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut html = String::from("<table tabindex=\"0\"><thead>");
     for (i, row) in rows.iter().take(MAX_TABLE_ROWS).enumerate() {
         let cell = if i == 0 { "th" } else { "td" };
         html.push_str("<tr>");
@@ -164,8 +171,11 @@ fn table(rows: &[Vec<String>]) -> String {
             html.push_str(&format!("<{cell}>{}</{cell}>", escape(field)));
         }
         html.push_str("</tr>");
+        if i == 0 {
+            html.push_str("</thead><tbody>");
+        }
     }
-    html.push_str("</table>");
+    html.push_str("</tbody></table>");
     if rows.len() > MAX_TABLE_ROWS {
         html.push_str(&format!(
             "<p class=\"broken\">{}</p>",
@@ -176,15 +186,24 @@ fn table(rows: &[Vec<String>]) -> String {
 }
 
 const DATA_STYLE: &str = "
-body.data { max-width: none; }
-pre.code { background: none; padding: 0; white-space: pre; }
+body.data { max-width: none; padding: clamp(14px, 3vw, 24px); }
+pre.code { background: none; padding: 0; margin: 0; overflow: visible; }
+.doc, img.prv { max-width: min(100%, 72ch); margin: 0 auto; }
 .doc { white-space: pre-wrap; }
-img.prv { display: block; max-width: 100%; margin-bottom: 1em; border: 1px solid var(--quiet); }
+img.prv { display: block; margin-bottom: 1em; }
+.summary { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.data table { font-size: 13px; }
+.data th { position: sticky; top: 0; }
+.data td, .data th { min-width: 6em; max-width: 32em; white-space: pre-wrap; }
+.summary + table :is(th, td):not(:first-child) { text-align: right; white-space: nowrap; }
+.data tbody tr:nth-child(even) { background: rgba(128, 120, 104, .055); }
+.data tbody tr:hover { background: var(--well); }
 .k { color: var(--indigo); }
-.s { color: #3d7a4a; }
-.n, .l { color: #9a5a1f; }
+.s { color: #336b41; }
+.n, .l { color: #904f18; }
 .c { color: var(--quiet); }
 @media (prefers-color-scheme: dark) { .s { color: #8cc497; } .n, .l { color: #d9a066; } }
+@media (prefers-contrast: more) { .s, .n, .l { color: var(--ink); } .k { font-weight: 600; } }
 .broken { color: var(--quiet); border-left: 2px solid var(--indigo); padding-left: 10px; }
 ";
 
@@ -662,6 +681,19 @@ mod tests {
             ]
         );
         assert_eq!(parse_table("x\ty\n", b'\t'), vec![vec!["x", "y"]]);
+    }
+
+    #[test]
+    fn data_previews_separate_column_headers_and_preserve_multiline_cells() {
+        let html = render_html(Kind::Csv, "책,메모\n1,\"a\n<b>\"\n2,\n");
+        assert!(html.contains("<thead><tr><th>책</th><th>메모</th></tr></thead>"));
+        assert!(html.contains(
+            "<tbody><tr><td>1</td><td>a\n&lt;b&gt;</td></tr><tr><td>2</td><td></td></tr></tbody>"
+        ));
+        let tsv = render_html(Kind::Tsv, "header\n");
+        assert!(tsv.contains("<thead><tr><th>header</th></tr></thead>"));
+        assert!(!tsv.contains("<td>"));
+        assert!(!render_html(Kind::Csv, "").contains("<th>"));
     }
 
     #[test]
