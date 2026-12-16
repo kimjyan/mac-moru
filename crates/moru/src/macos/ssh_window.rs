@@ -2,7 +2,7 @@
 use super::files_sidebar::FilesSidebar;
 use super::ssh::{self, Host, SecretChange};
 use super::ssh_card;
-use super::ssh_editor::{symbol_button, Editor};
+use super::ssh_editor::Editor;
 use super::strings::strings;
 use super::terminal_pane::TerminalPane;
 use super::{sftp, ssh_store, terminal};
@@ -10,29 +10,32 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSBackingStoreType, NSButton, NSColor, NSControl,
-    NSControlSize, NSControlTextEditingDelegate, NSEventModifierFlags, NSImageSymbolConfiguration,
-    NSModalResponseOK, NSOpenPanel, NSScrollView, NSSearchField, NSSearchFieldDelegate, NSShadow,
-    NSStackView, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewSelectionHighlightStyle, NSTableViewStyle, NSTextField, NSTextFieldDelegate,
-    NSTextView, NSView, NSWindow, NSWindowStyleMask,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSBackingStoreType, NSButton,
+    NSCellImagePosition, NSColor, NSControl, NSControlSize, NSControlTextEditingDelegate,
+    NSEventModifierFlags, NSFont, NSImage, NSImageSymbolConfiguration, NSImageView,
+    NSLayoutAttribute, NSLayoutConstraintOrientation, NSModalResponseOK, NSOpenPanel, NSScrollView,
+    NSSearchField, NSSearchFieldDelegate, NSStackView, NSTableColumn, NSTableView,
+    NSTableViewDataSource, NSTableViewDelegate, NSTableViewSelectionHighlightStyle,
+    NSTableViewStyle, NSTextField, NSTextFieldDelegate, NSTextView,
+    NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    ns_string, NSArray, NSEdgeInsets, NSIndexSet, NSInteger, NSNotification, NSObject,
-    NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    ns_string, NSArray, NSIndexSet, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint,
+    NSRect, NSSize, NSString,
 };
 use std::cell::{OnceCell, RefCell};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const WIDTH: f64 = 480.0;
-/// 떠 있는 추가 버튼의 지름.
-const FAB: f64 = 46.0;
 
 struct Views {
     window: Retained<NSWindow>,
     search: Retained<NSSearchField>,
     table: Retained<NSTableView>,
-    empty: Retained<NSTextField>,
+    empty: Retained<NSStackView>,
+    empty_icon: Retained<NSImageView>,
+    empty_title: Retained<NSTextField>,
+    empty_hint: Retained<NSTextField>,
 }
 
 #[derive(Default)]
@@ -285,6 +288,10 @@ impl SshWindow {
         }
     }
 
+    pub fn has_file_list(&self) -> bool {
+        self.files().has_host()
+    }
+
     pub fn toggle_file_list(&self) {
         self.files().toggle();
     }
@@ -359,12 +366,18 @@ impl SshWindow {
             window
         };
         window.setTitle(&NSString::from_str(s.ssh_title));
+        window.setBackgroundColor(Some(&super::window::paper()));
         window.setContentMinSize(NSSize::new(WIDTH, 420.0));
         window.center();
 
         let search = NSSearchField::new(mtm);
         search.setPlaceholderString(Some(&NSString::from_str(s.ssh_search)));
         search.setControlSize(NSControlSize::Large);
+        search.setContentHuggingPriority_forOrientation(
+            200.0,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
+        search.setAccessibilityLabel(Some(&NSString::from_str(s.ssh_search)));
         // 대리자인 이 객체는 창보다 오래 삽니다.
         unsafe { search.setDelegate(Some(ProtocolObject::from_ref(self))) };
 
@@ -373,6 +386,7 @@ impl SshWindow {
             NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("host"));
         table.addTableColumn(&column);
         table.setHeaderView(None);
+        table.setAccessibilityLabel(Some(&NSString::from_str(s.ssh_title)));
         table.setStyle(NSTableViewStyle::Plain);
         table.setIntercellSpacing(NSSize::new(0.0, 8.0));
         // 선택은 카드 테두리로 보여 줍니다.
@@ -391,23 +405,48 @@ impl SshWindow {
         scroll.setHasVerticalScroller(true);
         scroll.setDrawsBackground(false);
         scroll.setDocumentView(Some(&table));
-        // 마지막 카드가 떠 있는 추가 버튼에 가리지 않게 아래를 비웁니다.
-        scroll.setAutomaticallyAdjustsContentInsets(false);
-        scroll.setContentInsets(NSEdgeInsets {
-            top: 0.0,
-            left: 0.0,
-            bottom: FAB + 30.0,
-            right: 0.0,
-        });
-        let empty = NSTextField::labelWithString(&NSString::new(), mtm);
-        empty.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        let empty_icon = NSImageView::new(mtm);
+        empty_icon.setAccessibilityElement(false);
+        empty_icon.setSymbolConfiguration(Some(
+            &NSImageSymbolConfiguration::configurationWithPointSize_weight(38.0, -0.25),
+        ));
+        empty_icon.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        let empty_title = NSTextField::labelWithString(&NSString::new(), mtm);
+        empty_title.setFont(Some(&NSFont::systemFontOfSize_weight(17.0, 0.3)));
+        let empty_hint = NSTextField::labelWithString(&NSString::new(), mtm);
+        empty_hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        let empty = NSStackView::stackViewWithViews(
+            &NSArray::<NSView>::from_slice(&[&empty_icon, &empty_title, &empty_hint]),
+            mtm,
+        );
+        empty.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+        empty.setAlignment(NSLayoutAttribute::CenterX);
+        empty.setSpacing(6.0);
+        empty.setCustomSpacing_afterView(14.0, &empty_icon);
 
-        let add = self.floating_button("plus", s.ssh_add, sel!(addHost:), "n");
+        let add = self.button(s.ssh_add, sel!(addHost:));
+        add.setControlSize(NSControlSize::Large);
+        add.setImage(
+            NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("plus"), None)
+                .as_deref(),
+        );
+        add.setImagePosition(NSCellImagePosition::ImageLeading);
+        add.setAccessibilityLabel(Some(&NSString::from_str(s.ssh_add_title)));
+        add.setToolTip(Some(&NSString::from_str(&format!(
+            "{} (⌘N)",
+            s.ssh_add_title
+        ))));
+        add.setKeyEquivalent(ns_string!("n"));
+        add.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
+        let header =
+            NSStackView::stackViewWithViews(&NSArray::<NSView>::from_slice(&[&search, &add]), mtm);
+        header.setSpacing(10.0);
+        header.setAlignment(NSLayoutAttribute::CenterY);
         // 카드가 접혀 있어도 단축키가 동작하도록 보이지 않는 버튼을 둡니다.
         let shortcut = |name: &str, action: Sel, key: &str, modifiers: NSEventModifierFlags| {
-            // 제목은 보이지 않지만 접근성 이름이 됩니다.
             let button = self.button(name, action);
             button.setTransparent(true);
+            button.setAccessibilityElement(false);
             button.setKeyEquivalent(&NSString::from_str(key));
             button.setKeyEquivalentModifierMask(modifiers);
             button
@@ -434,39 +473,31 @@ impl SshWindow {
         buttons.setSpacing(0.0);
 
         let root = window.contentView().expect("NSWindow content view");
-        for view in [&search as &NSView, &scroll, &buttons, &empty, &add] {
+        for view in [&header as &NSView, &scroll, &buttons, &empty] {
             view.setTranslatesAutoresizingMaskIntoConstraints(false);
             root.addSubview(view);
         }
-        for (view, inset) in [
-            (&search as &NSView, 14.0),
-            (&scroll, 14.0),
-            (&buttons, 14.0),
-        ] {
+        for view in [&header as &NSView, &scroll, &buttons] {
             view.leadingAnchor()
-                .constraintEqualToAnchor_constant(&root.leadingAnchor(), inset)
+                .constraintEqualToAnchor_constant(&root.leadingAnchor(), 16.0)
                 .setActive(true);
             view.trailingAnchor()
-                .constraintEqualToAnchor_constant(&root.trailingAnchor(), -inset)
+                .constraintEqualToAnchor_constant(&root.trailingAnchor(), -16.0)
                 .setActive(true);
         }
         for constraint in [
-            search
+            header
                 .topAnchor()
-                .constraintEqualToAnchor_constant(&root.topAnchor(), 14.0),
+                .constraintEqualToAnchor_constant(&root.topAnchor(), 16.0),
             scroll
                 .topAnchor()
-                .constraintEqualToAnchor_constant(&search.bottomAnchor(), 10.0),
+                .constraintEqualToAnchor_constant(&header.bottomAnchor(), 10.0),
             scroll
                 .bottomAnchor()
                 .constraintEqualToAnchor(&root.bottomAnchor()),
             buttons
                 .bottomAnchor()
                 .constraintEqualToAnchor(&root.bottomAnchor()),
-            add.trailingAnchor()
-                .constraintEqualToAnchor_constant(&root.trailingAnchor(), -18.0),
-            add.bottomAnchor()
-                .constraintEqualToAnchor_constant(&root.bottomAnchor(), -18.0),
         ] {
             constraint.setActive(true);
         }
@@ -484,59 +515,10 @@ impl SshWindow {
             search,
             table,
             empty,
+            empty_icon,
+            empty_title,
+            empty_hint,
         }
-    }
-
-    /// 목록 위에 떠 있는 둥근 추가 버튼.
-    fn floating_button(
-        &self,
-        symbol: &str,
-        hint: &str,
-        action: Sel,
-        key: &str,
-    ) -> Retained<NSView> {
-        let mtm = self.mtm();
-        let holder = NSView::new(mtm);
-        let surface = ssh_card::filled(mtm, FAB / 2.0);
-        surface.setFillColor(&NSColor::controlAccentColor());
-        let button = symbol_button(self, mtm, symbol, hint, action);
-        button.setBordered(false);
-        button.setContentTintColor(Some(&NSColor::whiteColor()));
-        button.setSymbolConfiguration(Some(
-            &NSImageSymbolConfiguration::configurationWithPointSize_weight(18.0, 0.3),
-        ));
-        button.setKeyEquivalent(&NSString::from_str(key));
-        button.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
-        for view in [&surface as &NSView, &button] {
-            view.setTranslatesAutoresizingMaskIntoConstraints(false);
-            holder.addSubview(view);
-            for constraint in [
-                view.leadingAnchor()
-                    .constraintEqualToAnchor(&holder.leadingAnchor()),
-                view.trailingAnchor()
-                    .constraintEqualToAnchor(&holder.trailingAnchor()),
-                view.topAnchor()
-                    .constraintEqualToAnchor(&holder.topAnchor()),
-                view.bottomAnchor()
-                    .constraintEqualToAnchor(&holder.bottomAnchor()),
-            ] {
-                constraint.setActive(true);
-            }
-        }
-        for constraint in [
-            holder.widthAnchor().constraintEqualToConstant(FAB),
-            holder.heightAnchor().constraintEqualToConstant(FAB),
-        ] {
-            constraint.setActive(true);
-        }
-        // 그림자로 목록 위에 떠 있음을 나타냅니다.
-        let shadow = NSShadow::new();
-        shadow.setShadowOffset(NSSize::new(0.0, -3.0));
-        shadow.setShadowBlurRadius(8.0);
-        shadow.setShadowColor(Some(&NSColor::blackColor().colorWithAlphaComponent(0.35)));
-        holder.setWantsLayer(true);
-        holder.setShadow(Some(&shadow));
-        holder
     }
 
     fn make_row(&self, row: NSInteger) -> Option<Retained<NSView>> {
@@ -569,12 +551,24 @@ impl SshWindow {
             .unwrap_or(0);
         let empty = rows.is_empty();
         *self.ivars().rows.borrow_mut() = rows;
-        let message = if query.trim().is_empty() {
-            strings().ssh_empty
-        } else {
-            strings().ssh_no_match
-        };
-        views.empty.setStringValue(&NSString::from_str(message));
+        if empty {
+            let s = strings();
+            let (symbol, title, hint) = if query.trim().is_empty() {
+                (ns_string!("terminal"), s.ssh_empty, s.ssh_empty_hint)
+            } else {
+                (
+                    ns_string!("magnifyingglass"),
+                    s.ssh_no_match,
+                    s.ssh_no_match_hint,
+                )
+            };
+            views.empty_icon.setImage(
+                NSImage::imageWithSystemSymbolName_accessibilityDescription(symbol, None)
+                    .as_deref(),
+            );
+            views.empty_title.setStringValue(&NSString::from_str(title));
+            views.empty_hint.setStringValue(&NSString::from_str(hint));
+        }
         views.empty.setHidden(!empty);
         views.table.reloadData();
         if !empty {

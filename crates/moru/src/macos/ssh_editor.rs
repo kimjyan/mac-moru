@@ -7,7 +7,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSControlSize, NSControlStateValueOn,
+    NSAccessibility, NSBackingStoreType, NSButton, NSColor, NSControlSize, NSControlStateValueOn,
     NSFont, NSImage, NSImageView, NSLayoutAttribute, NSSecureTextField, NSSegmentDistribution,
     NSSegmentSwitchTracking, NSSegmentedControl, NSStackView, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowStyleMask,
@@ -47,11 +47,10 @@ impl Editor {
     pub fn new(target: &SshWindow, mtm: MainThreadMarker, existing: Option<Host>) -> Self {
         let s = strings();
         let host = existing.clone().unwrap_or_default();
-        // 테두리 없는 입력칸. 위의 작은 라벨과 구분선이 경계를 대신합니다.
         let field = |value: &str, placeholder: &str, size: f64| {
             let field = NSTextField::textFieldWithString(&NSString::from_str(value), mtm);
             field.setPlaceholderString(Some(&NSString::from_str(placeholder)));
-            plain(&field, size);
+            width(&field, size);
             field
         };
         let label = |text: &str| NSTextField::labelWithString(&NSString::from_str(text), mtm);
@@ -63,13 +62,9 @@ impl Editor {
             )));
             label
         };
-        // 작은 라벨을 위에 둔 입력 묶음.
-        let group = |title: &NSTextField, input: &NSView| column(mtm, &[title, input], 3.0);
-        let line = || {
-            let line = NSBox::initWithFrame(NSBox::alloc(mtm), Default::default());
-            line.setBoxType(NSBoxType::Separator);
-            width(&line, INNER_WIDTH);
-            line
+        let group = |title: &str, field: &NSTextField| {
+            field.setAccessibilityLabel(Some(&NSString::from_str(title)));
+            column(mtm, &[&caption(title), field], 4.0)
         };
         let header = |symbol: &str, text: &str| {
             let icon = NSImageView::new(mtm);
@@ -80,10 +75,10 @@ impl Editor {
                 )
                 .as_deref(),
             );
+            icon.setAccessibilityElement(false);
             icon.setContentTintColor(Some(&NSColor::controlAccentColor()));
             let title = label(text);
-            title.setTextColor(Some(&NSColor::controlAccentColor()));
-            title.setFont(Some(&NSFont::boldSystemFontOfSize(12.0)));
+            title.setFont(Some(&NSFont::systemFontOfSize_weight(13.0, 0.3)));
             row(mtm, &[&icon, &title], 6.0)
         };
 
@@ -98,26 +93,22 @@ impl Editor {
         let user = field(&host.user, s.ssh_optional, INNER_WIDTH);
         let endpoint = row(
             mtm,
-            &[
-                &group(&caption(s.ssh_host), &address),
-                &group(&caption(s.ssh_port), &port),
-            ],
+            &[&group(s.ssh_host, &address), &group(s.ssh_port, &port)],
             12.0,
         );
         let server = card(
             mtm,
             &[
                 &header("server.rack", s.ssh_server),
-                &group(&caption(s.ssh_name), &name),
-                &line(),
+                &group(s.ssh_name, &name),
                 &endpoint,
-                &line(),
-                &group(&caption(s.ssh_user), &user),
+                &group(s.ssh_user, &user),
             ],
         );
 
         let auth = NSSegmentedControl::new(mtm);
         auth.setSegmentCount(2);
+        auth.setAccessibilityLabel(Some(&NSString::from_str(s.ssh_auth)));
         auth.setTrackingMode(NSSegmentSwitchTracking::SelectOne);
         auth.setSegmentDistribution(NSSegmentDistribution::FillEqually);
         auth.setControlSize(NSControlSize::Large);
@@ -136,20 +127,19 @@ impl Editor {
         }
 
         let key_path = field(&host.key_path, "~/.ssh/id_ed25519", INNER_WIDTH - 34.0);
+        key_path.setAccessibilityLabel(Some(&NSString::from_str(s.ssh_key)));
         let choose = symbol_button(target, mtm, "folder", s.ssh_choose_key, sel!(chooseKey:));
         choose.setBordered(false);
         choose.setContentTintColor(Some(&NSColor::controlAccentColor()));
         width(&choose, 26.0);
         let key_block = column(
             mtm,
-            &[
-                &group(&caption(s.ssh_key), &row(mtm, &[&key_path, &choose], 8.0)),
-                &line(),
-            ],
-            10.0,
+            &[&caption(s.ssh_key), &row(mtm, &[&key_path, &choose], 8.0)],
+            4.0,
         );
         let secret = NSSecureTextField::new(mtm);
-        plain(&secret, INNER_WIDTH);
+        width(&secret, INNER_WIDTH);
+        secret.setAccessibilityHelp(Some(&NSString::from_str(s.ssh_keychain_note)));
         let secret_label = caption("");
         // 대상이 없는 체크박스는 상태만 바꿉니다.
         let forget = unsafe {
@@ -168,7 +158,8 @@ impl Editor {
             )
             .as_deref(),
         );
-        lock.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
+        lock.setAccessibilityElement(false);
+        lock.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
         let note = row(mtm, &[&lock, &caption(s.ssh_keychain_note)], 5.0);
         let sign_in = card(
             mtm,
@@ -176,8 +167,7 @@ impl Editor {
                 &header("key.fill", s.ssh_auth),
                 &auth,
                 &key_block,
-                &group(&secret_label, &secret),
-                &line(),
+                &column(mtm, &[&secret_label, &secret], 4.0),
                 &note,
                 &forget,
             ],
@@ -240,6 +230,10 @@ impl Editor {
             window.setReleasedWhenClosed(false);
             window
         };
+        window.setTitle(&title.stringValue());
+        window.setTitleVisibility(objc2_app_kit::NSWindowTitleVisibility::Hidden);
+        window.setTitlebarAppearsTransparent(true);
+        window.setBackgroundColor(Some(&super::window::paper()));
         window.setContentView(Some(&content));
         window.setInitialFirstResponder(Some(&name));
         // Tab 키가 화면에 놓인 순서대로 이동합니다.
@@ -285,7 +279,9 @@ impl Editor {
         } else {
             s.ssh_password
         };
-        self.secret_label.setStringValue(&NSString::from_str(label));
+        let label = NSString::from_str(label);
+        self.secret_label.setStringValue(&label);
+        self.secret.setAccessibilityLabel(Some(&label));
         let placeholder = if saved {
             s.ssh_secret_keep
         } else {
@@ -293,6 +289,7 @@ impl Editor {
         };
         self.secret
             .setPlaceholderString(Some(&NSString::from_str(placeholder)));
+        self.error.setHidden(true);
         self.fit();
     }
 
@@ -323,13 +320,26 @@ impl Editor {
     pub fn read(&self) -> Result<Host, String> {
         let s = strings();
         let message = |invalid| {
-            match invalid {
-                Invalid::Address => s.ssh_invalid_address,
-                Invalid::User => s.ssh_invalid_user,
-                Invalid::Port => s.ssh_invalid_port,
-                Invalid::Text => s.ssh_invalid_text,
-            }
-            .to_owned()
+            let (field, reason) = match invalid {
+                Invalid::Address => (&self.address, s.ssh_invalid_address),
+                Invalid::User => (&self.user, s.ssh_invalid_user),
+                Invalid::Port => (&self.port, s.ssh_invalid_port),
+                Invalid::Text => {
+                    let bad_name = self
+                        .name
+                        .stringValue()
+                        .to_string()
+                        .trim()
+                        .chars()
+                        .any(char::is_control);
+                    (
+                        if bad_name { &self.name } else { &self.key_path },
+                        s.ssh_invalid_text,
+                    )
+                }
+            };
+            self.window.makeFirstResponder(Some(field));
+            reason.to_owned()
         };
         let text = |field: &NSTextField| field.stringValue().to_string().trim().to_owned();
         let key_path = if self.uses_key() {
@@ -338,6 +348,7 @@ impl Editor {
             String::new()
         };
         if self.uses_key() && key_path.is_empty() {
+            self.window.makeFirstResponder(Some(&self.key_path));
             return Err(s.ssh_key_required.to_owned());
         }
         let existing = self.existing.as_ref();
@@ -362,14 +373,6 @@ fn width(view: &NSView, width: f64) {
         .setActive(true);
 }
 
-fn plain(field: &NSTextField, size: f64) {
-    field.setBordered(false);
-    field.setBezeled(false);
-    field.setDrawsBackground(false);
-    field.setFont(Some(&NSFont::systemFontOfSize(14.0)));
-    width(field, size);
-}
-
 fn row(mtm: MainThreadMarker, views: &[&NSView], spacing: f64) -> Retained<NSStackView> {
     let stack = NSStackView::stackViewWithViews(&NSArray::from_slice(views), mtm);
     stack.setSpacing(spacing);
@@ -388,7 +391,7 @@ fn column(mtm: MainThreadMarker, views: &[&NSView], spacing: f64) -> Retained<NS
 fn card(mtm: MainThreadMarker, views: &[&NSView]) -> Retained<NSView> {
     let card = NSView::new(mtm);
     let background = ssh_card::filled(mtm, 14.0);
-    background.setFillColor(&NSColor::quaternaryLabelColor());
+    background.setFillColor(&NSColor::labelColor().colorWithAlphaComponent(0.045));
     let content = column(mtm, views, 10.0);
     content.setEdgeInsets(NSEdgeInsets {
         top: 14.0,
@@ -433,5 +436,6 @@ pub(super) fn symbol_button(
     let button =
         unsafe { NSButton::buttonWithImage_target_action(&image, Some(target), Some(action), mtm) };
     button.setToolTip(Some(&hint));
+    button.setAccessibilityLabel(Some(&hint));
     button
 }

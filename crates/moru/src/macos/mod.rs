@@ -136,6 +136,9 @@ define_class!(
             if action == Some(sel!(toggleTerminal:)) {
                 return Bool::new(self.ivars().terminal.get().is_some_and(|t| t.has_session()));
             }
+            if action == Some(sel!(toggleFileList:)) {
+                return Bool::new(self.ivars().ssh_window.get().is_some_and(|w| w.has_file_list()));
+            }
             if action == Some(sel!(splitPane:)) {
                 return Bool::new(self.current_reader().is_some_and(|r| !r.is_split()));
             }
