@@ -1,0 +1,5 @@
+"NSDesktopFolderUsageDescription" = "Moru uses the Desktop folder to find and open files you choose.";
+"NSDocumentsFolderUsageDescription" = "Moru uses the Documents folder to find and open files you choose.";
+"NSDownloadsFolderUsageDescription" = "Moru uses the Downloads folder to find and open files you choose.";
+"NSFileProviderDomainUsageDescription" = "Moru uses your cloud storage to find and open files you choose.";
+"파일" = "File";
