@@ -407,7 +407,7 @@ define_class!(
         #[unsafe(method(changeTerminal:))]
         fn change_terminal(&self, _: Option<&AnyObject>) {
             if let Some(panel) = self.ivars().settings_window.get() {
-                ssh_store::set_terminal(panel.terminal());
+                ssh_store::set_terminal(panel.sync_terminal_controls());
             }
         }
 

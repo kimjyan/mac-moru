@@ -5,26 +5,29 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSColor, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSFont,
-    NSGridCellPlacement, NSGridRow, NSGridRowAlignment, NSGridView, NSImage, NSLayoutAttribute,
-    NSPopUpButton, NSStackView, NSStepper, NSTabViewController, NSTabViewControllerTabStyle,
-    NSTabViewItem, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
-    NSWindow, NSWindowStyleMask, NSWindowToolbarStyle,
+    NSAccessibility, NSButton, NSColor, NSControl, NSControlStateValueOff, NSControlStateValueOn,
+    NSFont, NSGridCellPlacement, NSGridRow, NSGridRowAlignment, NSGridView, NSImage,
+    NSLayoutAttribute, NSPopUpButton, NSSegmentDistribution, NSSegmentedControl, NSStackView,
+    NSStepper, NSTabViewController, NSTabViewControllerTabStyle, NSTabViewItem, NSTextField,
+    NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSWindow, NSWindowStyleMask,
+    NSWindowToolbarStyle,
 };
 use objc2_foundation::{NSArray, NSEdgeInsets, NSRect, NSSize, NSString};
 
 /// Width shared by every pane.
 const PANE_WIDTH: f64 = 500.0;
 /// Label column width shared by every pane, so the colons line up across tabs.
-const LABEL_WIDTH: f64 = 180.0;
+const LABEL_WIDTH: f64 = 172.0;
+const CONTROL_WIDTH: f64 = 232.0;
 
 pub(super) struct SettingsWindow {
     window: Retained<NSWindow>,
     language: Retained<NSPopUpButton>,
-    theme: Retained<NSPopUpButton>,
-    markdown_start: Retained<NSPopUpButton>,
+    theme: Retained<NSSegmentedControl>,
+    markdown_start: Retained<NSSegmentedControl>,
     font_size: Retained<NSStepper>,
     font_label: Retained<NSTextField>,
+    font_sample: Retained<NSTextField>,
     remote_images: Retained<NSButton>,
     restart_note: Retained<NSGridRow>,
     terminal: Retained<NSPopUpButton>,
@@ -55,8 +58,19 @@ impl SettingsWindow {
             &[s.follow_system, "한국어", "English"],
             settings.language as usize,
         );
-        let theme = popup(&[s.theme_system, s.light, s.dark], settings.theme as usize);
-        let markdown_start = popup(
+        let segments = |titles: &[&str], selected: usize| {
+            let control = NSSegmentedControl::new(mtm);
+            control.setSegmentCount(titles.len() as isize);
+            control.setSegmentDistribution(NSSegmentDistribution::FillEqually);
+            for (index, title) in titles.iter().enumerate() {
+                control.setLabel_forSegment(&NSString::from_str(title), index as isize);
+            }
+            control.setSelectedSegment(selected as isize);
+            listen(delegate, &control);
+            control
+        };
+        let theme = segments(&[s.theme_system, s.light, s.dark], settings.theme as usize);
+        let markdown_start = segments(
             &[s.mode_text, s.mode_preview],
             usize::from(settings.markdown_preview),
         );
@@ -77,10 +91,6 @@ impl SettingsWindow {
         let field = |value: &str, placeholder: &str| {
             let field = NSTextField::textFieldWithString(&NSString::from_str(value), mtm);
             field.setPlaceholderString(Some(&NSString::from_str(placeholder)));
-            field
-                .widthAnchor()
-                .constraintEqualToConstant(220.0)
-                .setActive(true);
             // 대리자는 앱이 끝날 때까지 살아 있습니다.
             unsafe { field.setDelegate(Some(ProtocolObject::from_ref(delegate))) };
             field
@@ -97,7 +107,12 @@ impl SettingsWindow {
         font_size.setDoubleValue(settings.text_font_size);
         listen(delegate, &font_size);
         let font_label = NSTextField::labelWithString(&NSString::new(), mtm);
-        set_font_label(&font_label, settings.text_font_size);
+        font_label.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+            13.0, 0.0,
+        )));
+        font_label.setAccessibilityElement(false);
+        font_size.setAccessibilityLabel(Some(&NSString::from_str(s.font_size)));
+        let font_sample = NSTextField::labelWithString(&NSString::from_str(s.font_sample), mtm);
         let font_row = NSStackView::stackViewWithViews(
             &NSArray::<NSView>::from_slice(&[&font_label, &font_size]),
             mtm,
@@ -118,6 +133,21 @@ impl SettingsWindow {
             NSControlStateValueOff
         });
 
+        for (control, title) in [
+            (&*language as &NSControl, s.language),
+            (&theme, s.theme),
+            (&markdown_start, s.markdown_start),
+            (&terminal_popup, s.terminal),
+            (&shell, s.shell),
+            (&terminal_font, s.terminal_font),
+        ] {
+            control.setAccessibilityLabel(Some(&NSString::from_str(title)));
+            control
+                .widthAnchor()
+                .constraintEqualToConstant(CONTROL_WIDTH)
+                .setActive(true);
+        }
+
         let label = |text: &str| {
             NSTextField::labelWithString(&NSString::from_str(&format!("{text}:")), mtm)
         };
@@ -136,8 +166,17 @@ impl SettingsWindow {
             ],
         );
         let restart_note = general.rowAtIndex(1);
-        restart_note.setHidden(true);
-        let text = form(mtm, &[[&label(s.font_size), &font_row]]);
+        let text = form(
+            mtm,
+            &[
+                [&label(s.font_size), &font_row],
+                [&label(s.mode_preview), &font_sample],
+            ],
+        );
+        let sample_row = text.rowAtIndex(1);
+        sample_row.setHeight(MAX_FONT_SIZE * 1.5);
+        sample_row.setRowAlignment(NSGridRowAlignment::None);
+        sample_row.setYPlacement(NSGridCellPlacement::Center);
         let markdown = form(
             mtm,
             &[
@@ -166,6 +205,7 @@ impl SettingsWindow {
             .iter()
             .map(|(pane, ..)| pane.fittingSize().height)
             .fold(0.0, f64::max);
+        restart_note.setHidden(true);
         let tabs = NSTabViewController::new(mtm);
         tabs.setTabStyle(NSTabViewControllerTabStyle::Toolbar);
         for (pane, title, symbol) in &panes {
@@ -180,54 +220,68 @@ impl SettingsWindow {
         window.setToolbarStyle(NSWindowToolbarStyle::Preference);
         window.center();
 
-        Self {
+        let panel = Self {
             window,
             language,
             theme,
             markdown_start,
             font_size,
             font_label,
+            font_sample,
             remote_images,
             restart_note,
             terminal: terminal_popup,
             terminal_ids,
             shell,
             terminal_font,
-        }
+        };
+        panel.update_font_sample();
+        panel.sync_terminal_controls();
+        panel
     }
 
     pub fn show(&self) {
         self.window.makeKeyAndOrderFront(None);
     }
 
-    /// The settings the controls currently show; also refreshes the font size label.
-    pub fn read(&self) -> Settings {
+    fn update_font_sample(&self) {
         let size = self.font_size.doubleValue();
-        set_font_label(&self.font_label, size);
+        let value = NSString::from_str(&format!("{size:.0} pt"));
+        self.font_label.setStringValue(&value);
+        self.font_size
+            .setAccessibilityValueDescription(Some(&value));
+        self.font_sample
+            .setFont(Some(&NSFont::systemFontOfSize(size)));
+    }
+
+    pub fn read(&self) -> Settings {
+        self.update_font_sample();
         Settings {
             language: match self.language.indexOfSelectedItem() {
                 1 => LanguageChoice::Korean,
                 2 => LanguageChoice::English,
                 _ => LanguageChoice::System,
             },
-            theme: match self.theme.indexOfSelectedItem() {
+            theme: match self.theme.selectedSegment() {
                 1 => Theme::Light,
                 2 => Theme::Dark,
                 _ => Theme::System,
             },
-            markdown_preview: self.markdown_start.indexOfSelectedItem() == 1,
-            text_font_size: size,
+            markdown_preview: self.markdown_start.selectedSegment() == 1,
+            text_font_size: self.font_size.doubleValue(),
             allow_remote_images: self.remote_images.state() == NSControlStateValueOn,
         }
     }
 
-    /// 선택한 터미널.
-    pub fn terminal(&self) -> &'static str {
-        usize::try_from(self.terminal.indexOfSelectedItem())
+    pub fn sync_terminal_controls(&self) -> &'static str {
+        let id = usize::try_from(self.terminal.indexOfSelectedItem())
             .ok()
             .and_then(|index| self.terminal_ids.get(index))
             .copied()
-            .unwrap_or("")
+            .unwrap_or("");
+        self.shell.setEnabled(id == terminal::BUILTIN);
+        self.terminal_font.setEnabled(id == terminal::BUILTIN);
+        id
     }
 
     pub fn set_restart_note_visible(&self, visible: bool) {
@@ -240,7 +294,7 @@ fn form(mtm: MainThreadMarker, rows: &[[&NSView; 2]]) -> Retained<NSGridView> {
     let rows: Vec<_> = rows.iter().map(|row| NSArray::from_slice(row)).collect();
     let grid = NSGridView::gridViewWithViews(&NSArray::from_retained_slice(&rows), mtm);
     grid.setRowSpacing(12.0);
-    grid.setColumnSpacing(8.0);
+    grid.setColumnSpacing(12.0);
     grid.setRowAlignment(NSGridRowAlignment::FirstBaseline);
     let labels = grid.columnAtIndex(0);
     labels.setXPlacement(NSGridCellPlacement::Trailing);
@@ -292,8 +346,4 @@ fn listen(delegate: &Delegate, control: &NSControl) {
         control.setTarget(Some(delegate));
         control.setAction(Some(sel!(changeSetting:)));
     }
-}
-
-fn set_font_label(label: &NSTextField, size: f64) {
-    label.setStringValue(&NSString::from_str(&format!("{size:.0} pt")));
 }
