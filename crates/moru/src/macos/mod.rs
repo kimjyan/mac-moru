@@ -487,32 +487,29 @@ define_class!(
             let pane = self.pane();
             let current = pane.file.borrow();
             let Some(file) = current.as_ref() else { return };
-            let (name, text) = info::describe(file);
             let path = file.url.to_file_path().unwrap_or_default();
-            drop(current);
-            let s = strings();
             let mtm = self.mtm();
             let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str(&name));
-            alert.setInformativeText(&NSString::from_str(&format!("{text}\n{}", info::hashing_line())));
+            let digest = info::configure(&alert, file, &path);
+            drop(current);
+            let s = strings();
             alert.addButtonWithTitle(&NSString::from_str(s.ok));
             let copy = alert.addButtonWithTitle(&NSString::from_str(s.copy_hash));
             copy.setEnabled(false);
             // The window shows at once; the hash fills in when the file has been read.
             let stop = Arc::new(AtomicBool::new(false));
             let done = Arc::new(Mutex::new(None));
-            let views = MainThreadBound::new((alert.clone(), copy), mtm);
+            let views = MainThreadBound::new((digest, copy), mtm);
             let (stop_hashing, hashed) = (stop.clone(), done.clone());
             std::thread::spawn(move || {
                 let finished = info::hash_finished(&info::sha256(&path, &stop_hashing));
                 // Always back on the main thread, which owns the views and drops them.
                 run_on_main(move |mtm| {
-                    let (alert, copy) = views.get(mtm);
+                    let (digest, copy) = views.get(mtm);
                     if let Some((line, hash)) = finished {
-                        alert.setInformativeText(&NSString::from_str(&format!("{text}\n{line}")));
+                        digest.setStringValue(&NSString::from_str(&line));
                         copy.setEnabled(hash.is_some());
                         *hashed.lock().unwrap() = hash;
-                        alert.layout();
                     }
                 });
             });
