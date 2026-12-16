@@ -1,6 +1,6 @@
 ---
 name: Moru
-description: A read-only Mac file viewer; the file owns the window and the chrome is a paper layer over it.
+description: A read-only macOS file viewer with native controls and a warm paper background.
 colors:
   indigo-segment: "#2F4B7C"
   indigo-segment-dark: "#4A68A6"
@@ -19,7 +19,7 @@ colors:
 typography:
   prompt:
     fontFamily: "-apple-system (SF Pro)"
-    fontSize: "15px"
+    fontSize: "13px"
     fontWeight: 400
   status:
     fontFamily: "-apple-system (SF Pro)"
@@ -52,14 +52,14 @@ rounded:
   code: "6px"
 spacing:
   chip-gap: "7px"
-  pager-gap: "6px"
+  pager-gap: "4px"
   bar-inset: "16px"
-  toolbar-trailing: "14px"
-  info-gap: "16px"
-  text-inset-x: "28px"
-  text-inset-y: "20px"
-  toolbar: "40px"
-  footer: "32px"
+  toolbar-trailing: "12px"
+  info-gap: "12px"
+  text-inset-x: "22px"
+  text-inset-y: "18px"
+  toolbar: "44px"
+  footer: "36px"
 components:
   segment-selected:
     backgroundColor: "{colors.indigo-segment}"
@@ -75,10 +75,9 @@ components:
   toolbar-accessory:
     height: "{spacing.toolbar}"
   toolbar-icon:
-    textColor: "secondaryLabelColor"
+    textColor: "labelColor"
   empty-mark:
-    textColor: "{colors.lattice}"
-    size: "54px"
+    size: "104px"
   reading-code-block:
     backgroundColor: "{colors.well}"
     typography: "{typography.reading-code}"
@@ -86,119 +85,104 @@ components:
     padding: "12px 16px"
 ---
 
-# Design System: Moru
+# Design
 
-## Overview
+## Source of truth
 
-**Creative North Star: "창호지 (Paper Window)"**
+Active as of 2026-12-16. This document covers the viewer, split panes, search, settings, SSH, and document previews. [PRODUCT.md](PRODUCT.md) defines the scope. [README.md](README.md) lists commands and file formats.
 
-Moru shows a file the way light shows through 창호지, the paper of a Korean lattice window. The file fills the whole window edge to edge and scrolls under the title bar; the chrome is a thin paper layer over it, not a stack of opaque grey bars around a boxed content area. The window ground is one warm paper tone in light mode and lacquer in dark mode, and the reading surfaces use that same ground, so chrome and content read as one sheet.
+The design follows the [packaged icon](packaging/Moru.icns), [window layout](crates/moru/src/macos/window.rs), [document pane](crates/moru/src/macos/pane.rs), and [localized strings](crates/moru/src/macos/strings.rs). Local AppKit captures of sample files informed the layout. They are development checks. The project has no approved screenshot baseline or user research.
 
-Everything else is native AppKit: the system title bar with the file's proxy icon, a native segmented control, SF Symbols, system label colours, system fonts. The voice is quiet and exact. One colour, indigo, carries meaning in the chrome and appears in exactly two places. Lines are hairlines; there are no boxes and no shadows. Motion is short fades only.
+## Brand
 
-**Key Characteristics:**
-- Paper ground (`paper`) behind chrome and content alike; follows system light/dark.
-- One indigo, in the chrome only on the selected view segment and the footer status dot.
-- Two full-width hairlines: under the toolbar and above the footer. Nothing else is boxed.
-- Monochrome toolbar icons; numbers in tabular figures; hex in SF Mono.
-- The file fades up 160 ms on open, views cross-fade 120 ms, Reduce Motion makes both instant.
+Moru uses a warm paper background, dark ink, and indigo. The name and glass mark identify the app on the empty window. Once a file opens, its name, proxy icon, and contents take priority. The welcome message states that the viewer opens files read-only.
 
-## Colors
+## Product goals
 
-A warm neutral paper-and-ink palette with a single deep indigo accent. Every colour is a light/dark pair resolved at draw time (`dynamic()` in window.rs, `prefers-color-scheme` in the Markdown stylesheet).
+A person opening Moru for the first time can open a file directly or drop it on the window. A reader can compare files and tell which pane will receive a command. If the file fails to decode, the reader can still inspect its bytes. Local file editing is outside the viewer's scope.
 
-### Primary
-- **쪽빛 Indigo, Segment** (`indigo-segment` / `indigo-segment-dark`): the selected segment's bezel in the view switcher. The dark variant is lighter than the light one but kept deep enough for the white segment label to clear 4.5:1.
-- **쪽빛 Indigo** (`indigo` / `indigo-dark`): the 6 pt status dot in the footer. Inside a rendered Markdown document it also colours links and, at 28% mix, the text selection.
+## Personas and jobs
 
-### Neutral
-- **Paper** (`paper` / `paper-dark`): window background, text/hex view background, Markdown page background. The single ground of the app.
-- **Ink** (`ink` / `ink-dark`): body text in rendered Markdown. Native views use `textColor`.
-- **Lattice Brown** (`lattice` / `lattice-dark`): the empty window's mark; in Markdown, quiet text (blockquotes, table headers) as `--quiet`.
-- **Lattice Rule** (`rule` / `rule-dark`): 1 px rules in Markdown (under h1/h2, table rows, blockquote edge, hr).
-- **Well** (`well` / `well-dark`): inline code and code-block fill in Markdown.
-- Native chrome text (status label, size, prompt, toolbar icon) uses `secondaryLabelColor`; chrome hairlines use the system separator (`NSBox` separator).
+- A reader opens a PDF, image, or Markdown document and wants the page to stay legible as the window narrows.
+- A developer compares a rendered table with raw source, follows a log, or inspects bytes at a known offset.
+- A remote user finds a saved host, chooses a terminal or files, and checks the connection before acting on a remote item.
 
-### Named Rules
-**The Two Places Rule.** In the app chrome, indigo appears only on the selected view segment and the footer status dot. Buttons, icons, hairlines, labels and the pager never take it. Its rarity is what marks "this is the view you are in".
+## Information architecture
 
-**The One Ground Rule.** Chrome and content share `paper`. No surface gets its own fill to separate it from its neighbour; hairlines do that.
+The first window offers **Open**, **Open Recent**, **Find File**, and **SSH Connections**. The reader has a single toolbar per window. The left group opens or finds files. The middle switches the focused pane between Preview, Text, and Hex. The right group shows file information and controls the split.
 
-## Typography
+Each tab holds one or two panes. A split adds a file heading above each pane. The active heading uses a heavier weight. Click a pane or use **Focus Other Pane** to switch. The window title, view switch, and menu checks follow that pane. Each footer describes its own document. The optional remote sidebar and connection bar belong to the window.
 
-**UI Font:** SF Pro (system font)
-**Figures:** SF Pro with monospaced digits (`monospacedDigitSystemFont`)
-**Mono Font:** SF Mono (`monospacedSystemFont`, `ui-monospace` in Markdown)
+## Design principles
 
-**Character:** Entirely system type, so Moru reads like the OS around it. Hierarchy comes from size and colour, not from weight or extra faces.
+1. Keep document controls out of an empty window. Show available actions where the reader needs them.
+2. Keep the toolbar, line numbers, split divider, and footer outside the scrolling text.
+3. Use the same names, order, and shortcuts in menus and toolbar hints. Disable unavailable commands.
+4. Keep paths and byte offsets distinguishable. Preserve original text for copying.
 
-### Hierarchy
-- **Window title** (system, bold): the file name in the title bar, with its proxy icon. Provided by AppKit.
-- **Prompt** (400, 15px): the empty window's single line, in `secondaryLabelColor`.
-- **Status** (400, 12px): file kind or encoding in the footer, `secondaryLabelColor`.
-- **Figures** (400, 12px, tabular digits): file size, page input and page total. Any number that sits in chrome uses this.
-- **Hex** (400, 12px, SF Mono): the hex view.
-- **Text view** (system font at the user's chosen size): decoded text.
-- **Reading** (400, 15px/1.65, max 72ch): rendered Markdown body; headings 1.25 line height, h1 at 2em; code 13px mono.
+## Visual language
 
-### Named Rules
-**The Tabular Figures Rule.** Every number in the chrome (size, page, page total) is set with monospaced digits so it does not jitter as it changes.
+The front matter records the design values. Native layout uses points. Web content uses CSS pixels.
 
-## Layout
+| Use | Light | Dark |
+| --- | --- | --- |
+| Window and reading background | `#F7F6F2` | `#171615` |
+| Document ink | `#1C1B1A` | `#ECE9E4` |
+| Primary button and selected segment | `#2F4B7C` | `#4A68A6` |
+| Links, offsets, and active status dot | `#2F4B7C` | `#6D8ECE` |
+| Secondary document text | `#5E5248` | `#A69A8E` |
+| Code and table headers | `#EEEDE8` | `#22201E` |
 
-The window is full-size content: the title bar is transparent while empty and becomes the standard translucent bar once a file is open. A title-bar accessory view (40px) sits under the title and holds the view switcher centred and the Open icon 14px from the trailing edge. Text and hex scroll under the title bar (the scroll view insets itself); Quick Look and Markdown, which cannot inset, start below the content layout guide.
+Use system fonts and label colors for native controls. The welcome title is 30 pt. Its prompt is 13 pt. Decoded text defaults to 15 pt and supports 10 to 30 pt. Hex uses a 12 pt monospaced font. Footer numbers use 12 pt tabular figures.
 
-The footer is a 32px row pinned to the bottom, transparent over the paper: kind/encoding with the indigo dot on the left (16px inset), the pager and size on the right (16px inset, 16px between groups, 6px inside the pager). The text view's content inset is 28px × 20px; Markdown pages are centred at 72ch with 28px/32px/48px padding.
+Use native button shapes, SF Symbols, and system separators. The title bar shares the paper background. Settings use native tabs. SSH forms group related fields on a subtle fill. Leave window shadows to AppKit.
 
-The empty window holds one mark and one line, centred, 14px apart. Minimum window size 660 × 320; default 860 × 560.
-
-## Elevation & Depth
-
-Flat. There are no shadows anywhere in the app or the Markdown stylesheet. Depth comes only from the system's own title-bar material over scrolled content and from the two hairlines.
-
-### Named Rules
-**The Hairline Rule.** Exactly one full-width hairline under the toolbar accessory and one above the footer, both drawn by the app with the system separator box. The toolbar one is drawn by Moru because the system title-bar separator does not show over a title-bar accessory. Do not add boxes, borders or extra rules in the chrome.
-
-## Shapes
-
-Native control shapes only (segmented control, push buttons, text field). The one custom radius is 6px on code in rendered Markdown. Rules are 1px; the status dot is a 6 pt filled circle symbol.
+The document fades in over 160 ms on open. A different content view fades in over 120 ms. Hide the outgoing view immediately so a delayed animation cannot hide the current document.
 
 ## Components
 
-### View Switcher (segmented control)
-- Native `NSSegmentedControl`, three segments (Preview, Text, Hex / 미리보기, 텍스트, 16진수), centred in the toolbar accessory.
-- **Selected:** bezel `indigo-segment`, white label. **Unselected:** native.
-- **Disabled:** the whole control while the window is empty; single segments when the file cannot be shown that way.
+- **Welcome** uses the 104 pt app image, title, read-only prompt, primary button, and adjacent history button. Secondary actions use text and symbols. A split suppresses the large brand block.
+- **File drop** outlines the target pane and names the destination. An empty pane accepts the file in place. An occupied pane opens a new tab. Remove feedback on exit, cancellation, or drop.
+- **Toolbar** uses a 44 pt title bar accessory. The view switch has both labels and symbols. The File and View menus use the same actions.
+- **Footer** uses 36 pt height and 16 pt side insets. Show page controls only for multipage text or hex. Hide the size first under compression. The status tooltip retains it.
+- **Document** uses [Markdown styles](crates/moru/src/macos/markdown.rs) and [structured layouts](crates/moru/src/macos/structured.rs). Center prose at up to 72ch with a 15 px body and 1.65 line height. Keep wide tables and code independently scrollable.
+- **Find File** uses a 56 pt search row and 48 pt results. Each result shows the file icon, name, and containing folder. The bottom row reports progress or the result count.
+- **File Info** shows the file icon and aligned metadata. Display the checksum on two lines and copy the full digest as a single value.
+- **Keyboard Shortcuts** groups commands by menu. Readers can keep the panel open while working. Closing it leaves the document open.
+- **Settings** shows the font size on a live sample. A restart note appears for language changes. External terminals disable the built-in shell and font fields.
+- **SSH Connections** puts **Add** next to search. Expanded rows show the destination, authentication method, and available actions. The editor groups server and sign-in fields.
 
-### Toolbar Icon Button
-- SF Symbol (`folder` for Open), borderless, tinted `secondaryLabelColor`. The title becomes tooltip and accessibility label.
-- Borderless on purpose: a bordered toolbar bezel paints its symbol in the accent colour and ignores the tint.
+## Accessibility
 
-### Footer Status Row
-- 32px, transparent over paper, hairline on top. Left: 6 pt indigo dot, 7px gap, kind or encoding label (status type). Right: pager (native Previous/Next buttons, a 66px page field, "/ N" total) shown only for paged text/hex, then size in tabular figures.
+Keep keyboard access to open, search, view changes, the split, and file information. Give symbol buttons localized accessibility labels and tooltips. Hide decorative symbols from the accessibility tree. Show focus with text weight or a native selection as well as color.
 
-### Empty Window
-- `rectangle.split.2x2` lattice symbol at 44 pt, light weight, in a 54px frame, tinted `lattice`; under it one prompt line ("읽을 파일을 선택하세요" / "Choose a file to read"). Nothing else; Open lives in the toolbar.
+Aim for a minimum 4.5:1 contrast ratio for normal text. Check both appearances with increased contrast. Respect Reduce Motion for document transitions and the remote sidebar. Test the focus order with Keyboard Navigation and VoiceOver before release.
 
-### Rendered Markdown
-- Paper page, ink text, indigo links with 0.2em underline offset, lattice rules under h1/h2 and between table rows, `well` code with 6px radius, quiet blockquotes with a 1px left rule, tabular figures in tables.
+## Responsive behavior
 
-### Copy
-- Korean and English string tables; sentence case, plain verbs ("파일 열기…" / "Open…"), ellipsis for actions that open a panel, typographic quotes and apostrophes ("Can’t open “name”"), sizes as grouped digits plus unit ("3,745바이트" / "3,745 bytes").
+The reader opens at 920 × 620 pt. Test it at its 660 × 320 pt minimum and with long names. A pane reserves at least 280 pt of width. Keep page controls reachable, truncate file names in the middle, and offer full paths in tooltips. Never wrap a row of hex bytes.
 
-## Do's and Don'ts
+At 420 CSS pixels or less, reduce code and table padding. The search panel fits at most seven whole results above its status row and scrolls the rest.
 
-### Do:
-- **Do** keep indigo to the selected segment and the footer status dot in the chrome (The Two Places Rule).
-- **Do** use `paper` as the ground for any new view, so content and chrome stay one sheet.
-- **Do** use borderless SF Symbol buttons tinted `secondaryLabelColor` for toolbar actions.
-- **Do** set chrome numbers in monospaced-digit system type; set raw bytes in SF Mono.
-- **Do** fade only: 160 ms reveal, 120 ms view switch, instant under Reduce Motion.
-- **Do** add every UI string to both the Korean and English tables.
+## Interaction states
 
-### Don't:
-- **Don't** tint toolbar icons, buttons or hairlines indigo or the system accent.
-- **Don't** use a bordered toolbar bezel for icon buttons; it ignores the tint.
-- **Don't** rely on the system title-bar separator under the accessory; it does not show there.
-- **Don't** add shadows, cards or boxed panels; separate with the two hairlines only.
-- **Don't** add a second mark, button or line to the empty window.
+- **Empty** shows open and search actions. A file with zero bytes remains an open document and has its own status.
+- **Loading** shows search progress and prevents activation of old matches. Distinguish an empty query, no matches, and a folder that cannot be opened. Offer the system folder picker.
+- **Ready** shows the current file and a checked view command. Changing focus keeps the other pane's page and selection. On the same page, restore each text or hex selection and anchor the scroll position to the first visible character.
+- **Unavailable** disables unsupported view modes and connection commands that have no session or host.
+- **Error** identifies a file or input field. Preserve the previous file if a new file fails to open. For SSH input errors, place focus in the field that needs attention.
+- **Disconnected** keeps the server identity visible and offers reconnection. Keep remote file operations separate from local viewing.
+
+## Content voice
+
+Use the Korean and English strings in `strings.rs`. Name the action in the user's language. Use an ellipsis for a command that needs more input. Distinguish **Find File** from **Find** within a document. Keep the name of an encoding, file path, or server intact.
+
+## Implementation constraints
+
+Target macOS 11 and later with AppKit and Rust. Keep native colors in `window.rs` and document colors in the shared stylesheet. Preserve the document web view's content policy and disabled JavaScript. Keep text and hex reads paged at 16 KiB.
+
+Check the packaged app in Korean and English. Capture light and dark windows, fast view changes, split focus, a narrow window, a long search path, and both SSH authentication forms. Use sample files without private host details.
+
+## Open questions
+
+- [ ] The release owner should confirm the oldest macOS version for visual acceptance testing. Native materials and symbol rendering vary by system version.

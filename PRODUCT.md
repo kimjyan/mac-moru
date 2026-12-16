@@ -6,53 +6,46 @@
 
 macos
 
-Native macOS app built with AppKit from Rust (objc2 bindings). None of `web`, `ios`, `android` or `adaptive` fits; design follows macOS Human Interface Guidelines and AppKit conventions.
+Moru is a native macOS file viewer. Rust calls AppKit through objc2. The minimum target is macOS 11.
 
 ## Users
 
-Two groups who meet in one flow:
+- Readers open documents, images, and Markdown from Finder and compare files side by side.
+- Developers inspect logs, configuration, structured data, and binaries. A file can have no extension or a misleading one.
+- People who work on remote machines can open an SSH terminal and browse files over SFTP.
 
-- People who quickly look at documents, images and Markdown and want a pleasant, readable preview.
-- Developers and power users who open logs, config files, files without an extension and binaries to see what is really inside.
+## Product purpose
 
-The usual flow starts light (preview) and goes deeper when needed (text, then hex).
-
-## Product Purpose
-
-Moru opens any regular file read-only and shows it as far as it can be shown: a rendered preview, decoded text, or raw bytes. Success is that a user can always see what a file contains, whatever its format, without risk of changing it.
+The viewer opens a regular file read-only. The reader can inspect a preview, decoded text, or every byte of the file. Opening a file never saves changes to it.
 
 ## Positioning
 
-Read-only, so opening a file is always safe, and one window shows any file through preview, text and hex to the last byte. Quick Look shows only known formats; text editors and hex editors can modify files and each covers one view.
+One document stays open as the reader switches between its rendered content, source, and bytes. A split window lets the reader compare two documents with separate modes and page positions.
 
-## Operating Context
+## Operating context
 
-- Files arrive from Finder (Open With, drag to the Dock icon), from the Open panel, or from links inside a Markdown preview.
-- Large files: text and hex views read 16 KiB pages, so the window must stay responsive on files of any size.
-- Markdown previews render in a web view with JavaScript off and a strict content security policy.
+Files arrive through Finder, a drop, **Open**, **Open Recent**, **Find File**, or a local link in a Markdown document. A drop on an occupied pane opens another tab. A drop on an empty pane fills it.
 
-## Capabilities and Constraints
+A remote session is optional. The file viewer opens a temporary local copy of a downloaded file. Uploading, renaming, and deleting remote items are separate commands in the SFTP sidebar.
 
-- Views: Preview (Quick Look, or rendered Markdown), Text (UTF-8 or UTF-16 with BOM, paged), Hex (all files, paged).
-- Status line shows encoding and file size.
-- The app never writes to opened files.
-- Editing (new document, edit, save) is out of scope for now. An editor is planned later as its own feature branch; until then the toolbar offers Open only.
-- Minimum macOS 11. No new crate dependencies without a strong reason; the `reader` crate uses only the Rust standard library.
-- UI is built in code (no Interface Builder files).
+## Capabilities and constraints
 
-## Brand Commitments
+- PDFKit and AppKit display PDFs and images. Quick Look handles other supported formats.
+- WebKit displays Markdown, structured text, tables, archive listings, and Hangul document extracts. The document view disables JavaScript and restricts resource loading. The terminal has a separate web view.
+- Text and hex read 16 KiB pages. A page that fails to decode remains available in hex.
+- Local file editing and saving are outside the viewer's scope. The reader crate uses the Rust standard library alone.
 
-- Name: Moru (bundle id `app.moru.viewer`).
-- UI text is Korean today.
+## Brand commitments
 
-## Evidence on Hand
+Moru uses the bundle identifier `app.moru.viewer` and [the packaged icon](packaging/Moru.icns). The interface supports Korean and English. The theme follows the system unless the user chooses Light or Dark.
 
-- README.md describes the product and its views.
-- No logo beyond the system document-and-magnifier symbol on the empty window. No screenshots, testimonials or usage data exist; do not invent them.
+## Evidence on hand
 
-## Product Principles
+[README.md](README.md) documents the commands. [DESIGN.md](DESIGN.md) describes layout, appearance, and interaction. The user groups above reflect the implemented workflows. The repository has no user study or store ranking to support comparative claims.
 
-1. Safety first: nothing in the UI suggests or allows editing a file.
-2. Always show something: every file opens in some view, down to raw bytes.
-3. Light by default, deep on demand: preview first, text and hex one click away.
-4. Native, not novel: behave like a well-made Mac app, so the content stays the focus.
+## Product principles
+
+1. State the scope of each action. File commands apply to the focused pane, and remote operations name their target.
+2. Keep a path to the original bytes even if a preview or text decoder fails.
+3. Put the most common commands next to the content and provide keyboard equivalents.
+4. Respect AppKit window behavior, system accessibility settings, and user control over folder access.
