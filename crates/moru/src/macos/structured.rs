@@ -3,6 +3,7 @@
 
 use super::markdown;
 use super::strings::strings;
+use moru_reader::ZipEntry;
 use objc2::AnyThread;
 use objc2_foundation::{NSString, NSXMLDocument, NSXMLNodeOptions};
 
@@ -68,12 +69,86 @@ pub(super) fn render_html(kind: Kind, source: &str) -> String {
             if kind == Kind::Csv { b',' } else { b'\t' },
         )),
     };
+    page(&body)
+}
+
+/// The preview of a Hangul document: its picture if it has one, then its text.
+pub(super) fn hwp_html(text: &str, image: Option<&[u8]>, partial: bool) -> String {
+    let mut body = String::new();
+    if partial {
+        body.push_str(&format!(
+            "<p class=\"broken\">{}</p>",
+            escape(strings().hwp_partial)
+        ));
+    }
+    if let Some((mime, bytes)) = image.and_then(|b| Some((image_type(b)?, b))) {
+        body.push_str(&format!(
+            "<img class=\"prv\" src=\"data:{mime};base64,{}\">",
+            base64(bytes)
+        ));
+    }
+    body.push_str(&format!("<div class=\"doc\">{}</div>", escape(text)));
+    page(&body)
+}
+
+/// The type of a picture from its first bytes, for the formats HWP previews use.
+fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    Some(match bytes.get(..4)? {
+        [0x89, b'P', b'N', b'G'] => "image/png",
+        [b'G', b'I', b'F', b'8'] => "image/gif",
+        [0xff, 0xd8, 0xff, _] => "image/jpeg",
+        [b'B', b'M', _, _] => "image/bmp",
+        _ => return None,
+    })
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            let digit = ABC[(n >> (18 - 6 * i)) as usize & 63] as char;
+            out.push(if i <= chunk.len() { digit } else { '=' });
+        }
+    }
+    out
+}
+
+/// A whole HTML page around `body`, in the markdown preview's look.
+fn page(body: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">\
-         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">\
          <style>{}{DATA_STYLE}</style></head><body class=\"data\">\n{body}</body></html>\n",
         markdown::STYLE
     )
+}
+
+/// The preview of a ZIP archive: a summary line and a table of its entries.
+pub(super) fn zip_html(entries: &[ZipEntry]) -> String {
+    let s = strings();
+    let folders = entries.iter().filter(|e| e.is_folder()).count();
+    let total = entries.iter().map(|e| e.size).sum();
+    let mut rows = vec![s.zip_columns.map(str::to_owned).to_vec()];
+    rows.extend(entries.iter().map(|e| {
+        let size = |n| {
+            if e.is_folder() {
+                String::new()
+            } else {
+                (s.bytes)(n)
+            }
+        };
+        let modified = e.modified.map_or_else(String::new, |(y, mo, d, h, mi, _)| {
+            format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02}")
+        });
+        vec![e.name.clone(), size(e.size), size(e.compressed), modified]
+    }));
+    let summary = (s.zip_summary)(entries.len() - folders, folders, total);
+    page(&format!("<p>{}</p>{}", escape(&summary), table(&rows)))
 }
 
 fn code(html: &str) -> String {
@@ -103,6 +178,8 @@ fn table(rows: &[Vec<String>]) -> String {
 const DATA_STYLE: &str = "
 body.data { max-width: none; }
 pre.code { background: none; padding: 0; white-space: pre; }
+.doc { white-space: pre-wrap; }
+img.prv { display: block; max-width: 100%; margin-bottom: 1em; border: 1px solid var(--quiet); }
 .k { color: var(--indigo); }
 .s { color: #3d7a4a; }
 .n, .l { color: #9a5a1f; }
@@ -480,6 +557,56 @@ pub(super) fn parse_table(text: &str, delimiter: u8) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encodes_pictures_as_base64() {
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"M"), "TQ==");
+        assert_eq!(base64(b""), "");
+    }
+
+    #[test]
+    fn shows_a_hangul_document_with_its_picture() {
+        let html = hwp_html("첫 줄\n<둘째>", Some(b"GIF89a"), true);
+        assert!(html.contains("<img class=\"prv\" src=\"data:image/gif;base64,R0lGODlh\">"));
+        assert!(html.contains("<div class=\"doc\">첫 줄\n&lt;둘째&gt;</div>"));
+        assert!(html.contains(strings().hwp_partial));
+        // The page's own policy has to let the inline picture load.
+        assert!(html.contains("img-src data:"));
+    }
+
+    #[test]
+    fn leaves_out_pictures_it_cannot_name_and_the_partial_note() {
+        let html = hwp_html("x", Some(b"????"), false);
+        assert!(!html.contains("<img"));
+        assert!(!html.contains(strings().hwp_partial));
+    }
+
+    #[test]
+    fn lists_zip_entries_in_a_table() {
+        let entry = |name: &str, size| ZipEntry {
+            name: name.to_owned(),
+            size,
+            compressed: size / 2,
+            method: 8,
+            modified: Some((2024, 3, 5, 14, 30, 20)),
+            local_offset: 0,
+        };
+        let html = zip_html(&[entry("docs/", 0), entry("docs/<a>.txt", 1200)]);
+        let s = strings();
+        assert!(html.contains(&(s.zip_summary)(1, 1, 1200)));
+        assert!(html.contains(&format!("<th>{}</th>", s.zip_columns[0])));
+        assert!(html.contains("<td>docs/&lt;a&gt;.txt</td>"));
+        assert!(html.contains(&format!(
+            "<td>{}</td><td>{}</td>",
+            (s.bytes)(1200),
+            (s.bytes)(600)
+        )));
+        assert!(html.contains("<td>2024-03-05 14:30</td>"));
+        // Folders have no sizes.
+        assert!(html.contains("<td>docs/</td><td></td><td></td>"));
+    }
 
     #[test]
     fn picks_a_format_from_the_extension() {

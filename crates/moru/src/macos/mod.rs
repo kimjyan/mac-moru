@@ -8,6 +8,7 @@ mod markdown;
 mod menu;
 mod pane;
 mod pty;
+mod pty_exec;
 mod search;
 mod search_panel;
 mod settings;
@@ -34,6 +35,7 @@ use self::ssh_window::SshWindow;
 use self::strings::{error_text, strings};
 use self::terminal_pane::TerminalPane;
 use self::window::ReaderWindow;
+use dispatch2::{run_on_main, MainThreadBound};
 use moru_reader::Encoding;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, Bool, ProtocolObject};
@@ -47,7 +49,7 @@ use objc2_app_kit::{
 use objc2_app_kit::{
     NSBeep, NSControlStateValueOff, NSControlStateValueOn, NSDocumentController, NSDraggingInfo,
     NSMenuItem, NSMenuItemValidation, NSPasteboard, NSPasteboardNameFind, NSPasteboardTypeString,
-    NSWindowDelegate, NSWorkspace,
+    NSWindowDelegate, NSWorkspace, NSWorkspaceOpenConfiguration,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString,
@@ -61,6 +63,8 @@ use settings::Settings;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct State {
@@ -113,6 +117,9 @@ define_class!(
             if action == Some(sel!(showBytes:)) {
                 let pane = self.pane();
                 return Bool::new(pane.mode() == Mode::Hex && pane.file.borrow().is_some());
+            }
+            if action.is_some_and(menu::needs_open_file) {
+                return Bool::new(self.open_url().is_some());
             }
             if action == Some(sel!(splitPane:)) {
                 return Bool::new(!self.ui().is_split());
@@ -434,22 +441,83 @@ define_class!(
             let pane = self.pane();
             let current = pane.file.borrow();
             let Some(file) = current.as_ref() else { return };
-            let (name, text, hash) = info::describe(file);
+            let (name, text) = info::describe(file);
+            let path = file.url.to_file_path().unwrap_or_default();
             drop(current);
             let s = strings();
-            let alert = NSAlert::new(self.mtm());
+            let mtm = self.mtm();
+            let alert = NSAlert::new(mtm);
             alert.setMessageText(&NSString::from_str(&name));
-            alert.setInformativeText(&NSString::from_str(&text));
+            alert.setInformativeText(&NSString::from_str(&format!("{text}\n{}", info::hashing_line())));
             alert.addButtonWithTitle(&NSString::from_str(s.ok));
-            if hash.is_some() {
-                alert.addButtonWithTitle(&NSString::from_str(s.copy_hash));
-            }
+            let copy = alert.addButtonWithTitle(&NSString::from_str(s.copy_hash));
+            copy.setEnabled(false);
+            // The window shows at once; the hash fills in when the file has been read.
+            let stop = Arc::new(AtomicBool::new(false));
+            let done = Arc::new(Mutex::new(None));
+            let views = MainThreadBound::new((alert.clone(), copy), mtm);
+            let (stop_hashing, hashed) = (stop.clone(), done.clone());
+            std::thread::spawn(move || {
+                let finished = info::hash_finished(&info::sha256(&path, &stop_hashing));
+                // Always back on the main thread, which owns the views and drops them.
+                run_on_main(move |mtm| {
+                    let (alert, copy) = views.get(mtm);
+                    if let Some((line, hash)) = finished {
+                        alert.setInformativeText(&NSString::from_str(&format!("{text}\n{line}")));
+                        copy.setEnabled(hash.is_some());
+                        *hashed.lock().unwrap() = hash;
+                        alert.layout();
+                    }
+                });
+            });
             let response = alert.runModal();
+            stop.store(true, Ordering::Relaxed);
+            let hash = done.lock().unwrap().clone();
             if let Some(hash) = hash.filter(|_| response == NSAlertSecondButtonReturn) {
                 let board = NSPasteboard::generalPasteboard();
                 board.clearContents();
                 board.setString_forType(&NSString::from_str(&hash), unsafe { NSPasteboardTypeString });
             }
+        }
+
+        #[unsafe(method(revealInFinder:))]
+        fn reveal_in_finder(&self, _: Option<&AnyObject>) {
+            if let Some(url) = self.open_url() {
+                NSWorkspace::sharedWorkspace()
+                    .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+            }
+        }
+
+        #[unsafe(method(copyPath:))]
+        fn copy_path(&self, _: Option<&AnyObject>) {
+            if let Some(path) = self.open_url().and_then(|url| url.path()) {
+                let board = NSPasteboard::generalPasteboard();
+                board.clearContents();
+                board.setString_forType(&path, unsafe { NSPasteboardTypeString });
+            }
+        }
+
+        #[unsafe(method(openWithApp:))]
+        fn open_with_app(&self, _: Option<&AnyObject>) {
+            let Some(url) = self.open_url() else { return };
+            let panel = NSOpenPanel::openPanel(self.mtm());
+            panel.setCanChooseFiles(true);
+            panel.setCanChooseDirectories(false);
+            panel.setAllowsMultipleSelection(false);
+            panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str("/Applications"))));
+            if panel.runModal() != NSModalResponseOK {
+                return;
+            }
+            let Some(app) = panel.URL().filter(|app| menu::is_app_bundle(app)) else {
+                NSBeep();
+                return;
+            };
+            NSWorkspace::sharedWorkspace().openURLs_withApplicationAtURL_configuration_completionHandler(
+                &NSArray::from_retained_slice(&[url]),
+                &app,
+                &NSWorkspaceOpenConfiguration::configuration(),
+                None,
+            );
         }
 
         #[unsafe(method(chooseEncoding:))]
@@ -652,6 +720,15 @@ impl Delegate {
             Some(pane)
         });
         found.unwrap_or_else(|| self.pane())
+    }
+
+    /// The URL of the file open in the focused pane.
+    fn open_url(&self) -> Option<Retained<NSURL>> {
+        self.pane()
+            .file
+            .borrow()
+            .as_ref()
+            .map(|file| file.url.clone())
     }
 
     fn pane_showing(&self, web: &WKWebView) -> Option<Rc<Pane>> {
@@ -941,6 +1018,10 @@ impl Delegate {
 }
 
 pub(super) fn run() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new(pty::EXEC_ARG)) {
+        return pty_exec::run(args);
+    }
     // ssh가 비밀번호를 물으려고 부른 실행이면 창 없이 답하고 끝냅니다.
     // 잘린 경로는 UTF-8이 아닐 수 있습니다.
     if let (Ok(id), Some(prompt)) = (std::env::var(ssh::ASKPASS_ID), std::env::args_os().nth(1)) {

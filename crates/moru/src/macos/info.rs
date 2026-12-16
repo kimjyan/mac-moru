@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::file::OpenFile;
 use super::strings::strings;
@@ -19,14 +20,18 @@ unsafe extern "C" {
     fn CC_SHA256_Final(digest: *mut u8, context: *mut Sha256Context) -> i32;
 }
 
-/// Lowercase hex SHA-256 of the file, read in 1 MiB chunks.
-pub(super) fn sha256(path: &Path) -> io::Result<String> {
+/// Lowercase hex SHA-256 of the file, read in 1 MiB chunks; fails with `Interrupted` once
+/// `stop` is set.
+pub(super) fn sha256(path: &Path, stop: &AtomicBool) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut context = Sha256Context([0; 26]);
     let mut buffer = vec![0; 1 << 20];
     // The context and buffers are valid for every call; lengths fit in u32.
     unsafe { CC_SHA256_Init(&mut context) };
     loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let n = file.read(&mut buffer)?;
         if n == 0 {
             break;
@@ -75,8 +80,8 @@ pub(super) fn detected_format(head: &[u8]) -> Option<&'static str> {
         .map(|&(_, name)| name)
 }
 
-/// The alert's title, its lines, and the SHA-256 when the file could be read.
-pub(super) fn describe(file: &OpenFile) -> (String, String, Option<String>) {
+/// The alert's title and its lines; the SHA-256 line comes from `hash_line`.
+pub(super) fn describe(file: &OpenFile) -> (String, String) {
     let s = strings();
     let path = file.url.to_file_path().unwrap_or_default();
     let name = file
@@ -97,8 +102,6 @@ pub(super) fn describe(file: &OpenFile) -> (String, String, Option<String>) {
         });
     let mut head = Vec::new();
     let _ = File::open(&path).and_then(|f| f.take(32).read_to_end(&mut head));
-    // shortcut: hashes on the main thread, so a multi-GB file stalls the window; move off-thread if that matters.
-    let hash = sha256(&path).ok();
     let unknown = || s.info_unknown.to_owned();
     let text = [
         (
@@ -113,25 +116,84 @@ pub(super) fn describe(file: &OpenFile) -> (String, String, Option<String>) {
                 .map(str::to_owned)
                 .unwrap_or_else(unknown),
         ),
-        ("SHA-256", hash.clone().unwrap_or_else(unknown)),
     ]
     .map(|(label, value)| format!("{label}: {value}"))
     .join("\n");
-    (name, text, hash)
+    (name, text)
+}
+
+/// The SHA-256 line while the file is still being read.
+pub(super) fn hashing_line() -> String {
+    format!("SHA-256: {}", strings().info_hashing)
+}
+
+/// What File Info shows when hashing ends: the SHA-256 line and the hash to copy, or `None`
+/// when hashing was stopped because the window closed.
+pub(super) fn hash_finished(result: &io::Result<String>) -> Option<(String, Option<String>)> {
+    match result {
+        Ok(hash) => Some((format!("SHA-256: {hash}"), Some(hash.clone()))),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => None,
+        Err(_) => Some((format!("SHA-256: {}", strings().info_unknown), None)),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{detected_format, sha256};
+    use super::strings;
+    use super::{detected_format, hash_finished, hashing_line, sha256};
+    use std::io;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn shows_calculating_until_the_hash_is_done() {
+        assert_eq!(
+            hashing_line(),
+            format!("SHA-256: {}", strings().info_hashing)
+        );
+    }
+
+    #[test]
+    fn shows_the_hash_and_offers_to_copy_it() {
+        let done = hash_finished(&Ok("ab12".to_owned()));
+        assert_eq!(
+            done,
+            Some(("SHA-256: ab12".to_owned(), Some("ab12".to_owned())))
+        );
+    }
+
+    #[test]
+    fn shows_unknown_and_no_copy_when_the_file_cannot_be_read() {
+        let error = io::Error::new(io::ErrorKind::NotFound, "gone");
+        let done = hash_finished(&Err(error));
+        assert_eq!(
+            done,
+            Some((format!("SHA-256: {}", strings().info_unknown), None))
+        );
+    }
+
+    #[test]
+    fn leaves_the_window_alone_when_hashing_was_stopped() {
+        let stopped = io::Error::new(io::ErrorKind::Interrupted, "closed");
+        assert_eq!(hash_finished(&Err(stopped)), None);
+    }
 
     #[test]
     fn hashes_a_file_with_sha256() {
         let path = std::env::temp_dir().join(format!("moru-sha-{}", std::process::id()));
         std::fs::write(&path, "abc").unwrap();
         assert_eq!(
-            sha256(&path).unwrap(),
+            sha256(&path, &AtomicBool::new(false)).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn stops_hashing_when_asked() {
+        let path = std::env::temp_dir().join(format!("moru-sha-stop-{}", std::process::id()));
+        std::fs::write(&path, "abc").unwrap();
+        let error = sha256(&path, &AtomicBool::new(true)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
         std::fs::remove_file(&path).unwrap();
     }
 

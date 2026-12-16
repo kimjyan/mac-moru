@@ -1,7 +1,9 @@
 use super::markdown;
 use super::strings::strings;
 use super::structured::{self, Kind};
-use moru_reader::{Document, Encoding, Page, PAGE_BYTES};
+use moru_reader::{
+    hwp_preview, hwpx_text, zip_entries, Document, Encoding, Page, ZipEntry, PAGE_BYTES,
+};
 use objc2::rc::Retained;
 use objc2_foundation::{ns_string, NSURL};
 use objc2_uniform_type_identifiers::{
@@ -22,6 +24,14 @@ pub(super) enum Mode {
 pub(super) enum Rendered {
     Markdown(String),
     Data(Kind, String),
+    Zip(Vec<ZipEntry>),
+    /// A Hangul document's text and picture; `partial` when only the saved preview was read.
+    Hwp {
+        label: &'static str,
+        text: String,
+        image: Option<Vec<u8>>,
+        partial: bool,
+    },
 }
 
 impl Rendered {
@@ -29,6 +39,13 @@ impl Rendered {
         match self {
             Self::Markdown(source) => markdown::render_html(source, allow_remote_images),
             Self::Data(kind, source) => structured::render_html(*kind, source),
+            Self::Zip(entries) => structured::zip_html(entries),
+            Self::Hwp {
+                text,
+                image,
+                partial,
+                ..
+            } => structured::hwp_html(text, image.as_deref(), *partial),
         }
     }
 
@@ -37,6 +54,8 @@ impl Rendered {
         match self {
             Self::Markdown(_) => strings().markdown,
             Self::Data(kind, _) => kind.label(),
+            Self::Zip(_) => "ZIP",
+            Self::Hwp { label, .. } => label,
         }
     }
 }
@@ -74,8 +93,27 @@ impl OpenFile {
         let data = url
             .pathExtension()
             .and_then(|e| Kind::for_extension(&e.to_string()));
+        let ext = url
+            .pathExtension()
+            .map(|e| e.to_string().to_ascii_lowercase());
         let rendered = if is_markdown(&url) {
             markdown::read_source(&path).map(Rendered::Markdown)
+        } else if matches!(ext.as_deref(), Some("zip" | "jar")) {
+            // Only the directory at the end is read; a broken archive goes to Quick Look.
+            std::fs::File::open(&path)
+                .and_then(|mut f| zip_entries(&mut f))
+                .ok()
+                .map(Rendered::Zip)
+        } else if ext.as_deref() == Some("hwpx") {
+            let read = std::fs::File::open(&path).and_then(|mut f| hwpx_text(&mut f));
+            read.ok().map(|(text, partial)| Rendered::Hwp {
+                label: "HWPX",
+                text,
+                image: None,
+                partial,
+            })
+        } else if ext.as_deref() == Some("hwp") {
+            read_hwp(&path)
         } else {
             data.and_then(|kind| Some(Rendered::Data(kind, markdown::read_source(&path)?)))
         };
@@ -156,7 +194,9 @@ impl OpenFile {
         match &self.rendered {
             Some(Rendered::Markdown(_)) if markdown_preview => return Mode::Preview,
             // Structured data is what the preview is for; the text view keeps it as written.
-            Some(Rendered::Data(..)) => return Mode::Preview,
+            Some(Rendered::Data(..) | Rendered::Zip(_) | Rendered::Hwp { .. }) => {
+                return Mode::Preview
+            }
             _ => {}
         }
         if self.byte_len() > 0 && self.file_type().as_deref().is_some_and(prefers_preview) {
@@ -340,9 +380,26 @@ fn prefers_preview(file_type: &UTType) -> bool {
         .any(|parent| file_type.conformsToType(parent))
 }
 
+// shortcut: an old HWP file is read whole; past 64 MiB it goes to Quick Look instead.
+const MAX_HWP: u64 = 64 << 20;
+
+/// An old HWP document's saved preview. Its body is compressed records Moru does not read.
+fn read_hwp(path: &std::path::Path) -> Option<Rendered> {
+    if std::fs::metadata(path).ok()?.len() > MAX_HWP {
+        return None;
+    }
+    let (text, image) = hwp_preview(&std::fs::read(path).ok()?)?;
+    Some(Rendered::Hwp {
+        label: "HWP",
+        text,
+        image,
+        partial: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{belongs_in_recents, first_openable, is_markdown, OpenFile};
+    use super::{belongs_in_recents, first_openable, is_markdown, Mode, OpenFile, Rendered};
     use moru_reader::Encoding;
     use objc2_foundation::{NSString, NSURL};
     use std::io::Write;
@@ -470,12 +527,90 @@ mod tests {
     }
 
     fn open_bytes(name: &str, bytes: &[u8]) -> (OpenFile, std::path::PathBuf) {
-        let path = std::env::temp_dir().join(format!("moru-{name}-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("moru-{}-{name}", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         (
             OpenFile::open(NSURL::from_file_path(&path).unwrap()).unwrap(),
             path,
         )
+    }
+
+    /// A ZIP archive holding one stored file.
+    fn one_file_zip(name: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut zip = Vec::new();
+        zip.extend(0x04034b50u32.to_le_bytes());
+        zip.extend([20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        zip.extend((data.len() as u32).to_le_bytes());
+        zip.extend((data.len() as u32).to_le_bytes());
+        zip.extend((name.len() as u16).to_le_bytes());
+        zip.extend(0u16.to_le_bytes());
+        zip.extend(name);
+        zip.extend(data);
+        let start = zip.len() as u32;
+        zip.extend(0x02014b50u32.to_le_bytes());
+        zip.extend([20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        zip.extend((data.len() as u32).to_le_bytes());
+        zip.extend((data.len() as u32).to_le_bytes());
+        zip.extend((name.len() as u16).to_le_bytes());
+        zip.extend([0u8; 12]);
+        zip.extend(0u32.to_le_bytes());
+        zip.extend(name);
+        let size = zip.len() as u32 - start;
+        zip.extend(0x06054b50u32.to_le_bytes());
+        zip.extend([0, 0, 0, 0, 1, 0, 1, 0]);
+        zip.extend(size.to_le_bytes());
+        zip.extend(start.to_le_bytes());
+        zip.extend(0u16.to_le_bytes());
+        zip
+    }
+
+    #[test]
+    fn opens_zip_and_jar_archives_as_a_listing() {
+        for name in ["list.zip", "list.JAR"] {
+            let (file, path) = open_bytes(name, &one_file_zip(b"inside.txt", b"hi"));
+            assert_eq!(
+                file.rendered.as_ref().map(Rendered::label),
+                Some("ZIP"),
+                "{name}"
+            );
+            assert!(file
+                .rendered
+                .as_ref()
+                .unwrap()
+                .html(false)
+                .contains("inside.txt"));
+            assert!(file.initial_mode(false) == Mode::Preview, "{name}");
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn leaves_a_broken_zip_to_quick_look() {
+        let (file, path) = open_bytes("broken.zip", b"PK\x03\x04 not really");
+        assert!(file.rendered.is_none());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn opens_an_hwpx_document_with_its_body_text() {
+        let section = "<hp:p><hp:t>본문 글자</hp:t></hp:p>".as_bytes();
+        let (file, path) = open_bytes("doc.hwpx", &one_file_zip(b"Contents/section0.xml", section));
+        let rendered = file.rendered.as_ref().expect("HWPX preview");
+        assert_eq!(rendered.label(), "HWPX");
+        let html = rendered.html(false);
+        assert!(html.contains("본문 글자"));
+        assert!(!html.contains(super::strings().hwp_partial));
+        assert!(file.initial_mode(false) == Mode::Preview);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn leaves_unreadable_hangul_documents_to_quick_look() {
+        for name in ["broken.hwp", "broken.hwpx"] {
+            let (file, path) = open_bytes(name, b"not a Hangul document");
+            assert!(file.rendered.is_none(), "{name}");
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 
     #[test]
