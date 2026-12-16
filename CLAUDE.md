@@ -11,6 +11,9 @@
 - `.claude/rules/file-format-rule.md` — 새 파일 형식을 추가할 때 고칠 곳, 크기 상한과 Quick Look 넘기기
 - `.claude/rules/preview-drop-rule.md` — 미리보기 뷰(WKWebView, PDFView, Quick Look)와 끌어 놓기 함정
 - `.claude/rules/packaging-rule.md` — `make app`, 서명, Info.plist 문서 형식, 설치
+- `.claude/rules/objc2-rule.md` — `define_class!`·`unsafe` 주석, KVC, macOS 11 하한
+- `.claude/rules/security-rule.md` — 믿을 수 없는 파일, 원격 이미지, 임시 파일, SSH 비밀번호는 키체인
+- `.claude/rules/ui-rule.md` — 다크 모드 깜빡임, 단축키, 탭과 분할
 
 ## 프로젝트
 
