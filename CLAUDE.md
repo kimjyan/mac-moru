@@ -1,0 +1,25 @@
+# CLAUDE.md
+
+이 레포에서 Claude Code가 따르는 규칙입니다. 사람이 작업할 때도 같은 규칙을 따릅니다.
+
+@.claude/memory/WORKFLOW.md
+@.claude/memory/ENGINEERING.md
+@.claude/memory/TESTING.md
+
+## 프로젝트
+
+Moru는 읽기 전용 macOS 파일 뷰어입니다. 미리보기, 텍스트, 16진수 세 가지로 파일을 봅니다. Rust로 쓰고 AppKit은 objc2로 부릅니다.
+
+- `crates/reader`: 화면과 상관없는 파일 읽기 (쪽 단위 읽기, 인코딩, 16진수, ZIP, 한글 문서). 테스트는 `crates/reader/tests/`.
+- `crates/moru`: macOS 앱 (`src/macos/`). 화면에 보이는 글자는 모두 `strings.rs`에 한국어·영어로 둡니다.
+- 제품 방향은 `PRODUCT.md`, 디자인 규칙은 `DESIGN.md`를 따릅니다.
+- 설계와 계획 문서는 `docs/superpowers/specs/`, `docs/superpowers/plans/`에 둡니다.
+
+## 명령
+
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+make app          # dist/Moru.app 빌드 (macOS 11 이상)
+```
